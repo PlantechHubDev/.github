@@ -94,7 +94,12 @@ jobs:
         # tflint fails on errors only: the tree has warning-level findings
         # (unused declarations, missing required_version, deprecated index
         # syntax) that are separate cleanup work.
+        # One shared provider cache: each provider version is downloaded once and linked into every
+        # module, and each module's .terraform is removed after it is checked, so the runner's disk
+        # holds one copy per provider version instead of one per module (issue #41).
         run: |
+          export TF_PLUGIN_CACHE_DIR="$RUNNER_TEMP/tf-plugin-cache"
+          mkdir -p "$TF_PLUGIN_CACHE_DIR"
           fail=0
           while IFS= read -r d; do
             echo "::group::$d"
@@ -102,6 +107,7 @@ jobs:
               echo "::error::$d failed"
               fail=1
             fi
+            rm -rf "${d:?}/.terraform"
             echo "::endgroup::"
           done < <(find . -name '*.tf' -not -path './.git/*' -not -path './setup/*' -not -path '*/.terraform/*' -exec dirname {} \; | sort -u)
           exit "$fail"
