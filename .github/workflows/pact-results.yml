@@ -121,6 +121,8 @@ jobs:
         run: |
           timeout 120 docker pull "$IMAGE" || { echo "::error::Cannot pull $IMAGE. It must be published by plantechhubdev/platform-tests (publish-mysql-test workflow), and its package settings (Manage Actions access) must give this repo Read. See platform-tests docs/testing-strategy.md (merge prerequisites)."; exit 1; }
           echo "PTH_MYSQL_TEST_IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          # This job holds packages: write; don't leave that token in ~/.docker/config.json while the tests run.
+          docker logout ghcr.io
 
       - name: Install oras
         run: bash .pth-checks/scripts/pact/install-oras.sh
@@ -200,6 +202,12 @@ jobs:
           jq -r '.interactions[] | "\(.source) \(.consumer): \(.description): \(.status)"' "$out/pact-results.json"
           # Empty results would arm the consumers' gates against nothing; publish only when default was verified.
           if ! jq -e '[.interactions[] | select(.source == "default")] | length > 0' "$out/pact-results.json" >/dev/null; then
+            # A manual run is how a provider checks its onboarding: nothing to publish there is a misconfiguration
+            # (a consumer name typo or a missing Read grant), so it fails instead of looking green.
+            if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+              echo "::error::No default contract was fetched for any of: $CONSUMERS. Not publishing pact-results-$PROVIDER. Check the consumer package names and their Read grants."
+              exit 1
+            fi
             echo "::warning::No default contract was fetched for any of: $CONSUMERS. Not publishing pact-results-$PROVIDER."
             exit "$rc"
           fi
