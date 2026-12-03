@@ -239,9 +239,13 @@ has "role: missing credentials names the OIDC step" "role credentials are missin
 empty "role: missing credentials makes no aws call" "$AWS_LOG"
 empty "role: missing credentials takes no stack" "$STACK_LOG"
 last "role: missing credentials RESULT 4 last" "RESULT 4"
-out=$(roleenv FAKE_SSO=missing bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" 2>&1); code=$?
-if [ "$code" = 4 ]; then pass "role: rejected credentials exit 4"; else fail "role: rejected credentials exit 4" "exit $code; output: $out"; fi
-has "role: rejected credentials name the role, not sso login" "role credentials expired or were refused"
+for mode in expired refused; do
+  out=$(roleenv FAKE_SSO=$mode bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" 2>&1); code=$?
+  if [ "$code" = 4 ]; then pass "role: $mode credentials exit 4"; else fail "role: $mode credentials exit 4" "exit $code; output: $out"; fi
+  has "role: $mode credentials name the role, not sso login" "role credentials expired or were refused"
+done
+out=$(FAKE_SSO=refused bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" 2>&1); code=$?
+if [ "$code" = 2 ]; then pass "profile: a refused token stays a resolver error (exit 2)"; else fail "profile: a refused token stays a resolver error (exit 2)" "exit $code; output: $out"; fi
 if [[ $out == *"aws sso login"* ]]; then fail "role: no sso-login hint" "$out"; else pass "role: no sso-login hint"; fi
 : > "$STACK_LOG"
 out=$(roleenv FAKE_SSO_FROM=sts bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" 2>&1); code=$?

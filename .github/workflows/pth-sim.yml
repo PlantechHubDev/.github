@@ -55,7 +55,9 @@
 # through GitHub OIDC, trusted only for this workflow at a tag in a master merge-queue run, so a
 # queue run no longer depends on a developer's SSO session), and otherwise the runner's SSO
 # profile. The role ARN comes from the caller's repository or org variable; no secret or AWS
-# identifier is written here. From v3.0.0 the caller must grant id-token: write.
+# identifier is written here. From v3.0.0 the caller must grant id-token: write. aws-role-arn needs
+# platform-tests#290 or later on the platform-tests commit the run uses (PTH_AWS_AUTH=env); an
+# older commit ignores it, looks for the SSO profile and fails env:up.
 
 name: pth-sim
 
@@ -116,8 +118,8 @@ jobs:
           path: .pth-checks
           persist-credentials: false
 
-      # The read-only role, when the caller passes one. 7200 s: the job's 90-minute timeout plus a
-      # possible wait for a pth-test stack (the role's maximum session is 2 hours).
+      # The read-only role, when the caller passes one. 7200 s covers the job's 90-minute timeout,
+      # stack wait included, with headroom (the role's maximum session is 2 hours).
       - name: Configure AWS credentials (OIDC, read-only pth-sim role)
         if: inputs.aws-role-arn != ''
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0

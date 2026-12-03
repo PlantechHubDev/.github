@@ -18,7 +18,8 @@
 # PTH_AWS_AUTH=env (.github#46, set by pth-sim.yml when the caller passes aws-role-arn): the AWS
 # credentials are the read-only pth-sim role's, exported by the workflow's OIDC step. They are
 # used as they are, no profile or file on disk can stand in for them, and platform-tests gets the
-# same mode. Without it, the runner's SSO profile (PTH_AWS_PROFILE) is used, as before.
+# same mode (platform-tests#290 or later: an older platform-tests commit ignores PTH_AWS_AUTH and
+# looks for the SSO profile). Without it, the runner's SSO profile (PTH_AWS_PROFILE) is used, as before.
 #
 # Steps, in order:
 #   1. Check the arguments, the runner environment, MG_HEAD_REF (the merge_group head_ref, refs/heads/gh-readonly-queue/<base>/pr-<n>-<sha>;
@@ -91,7 +92,7 @@ usage() { echo "usage: pth-sim.sh <service> <sha256:digest> <queue-sha>" >&2; fi
 [[ $queue =~ ^[0-9a-f]{40}$ ]] || usage "queue sha must be 40 hex (got '$queue')"
 case "${PTH_AWS_AUTH:-}" in
   "") ;;
-  env) RUNNER_ENV=${RUNNER_ENV/PTH_AWS_PROFILE /} ;;
+  env) r=""; for v in $RUNNER_ENV; do [ "$v" = PTH_AWS_PROFILE ] || r="$r $v"; done; RUNNER_ENV=${r# } ;;
   *) usage "PTH_AWS_AUTH must be unset or env (got '${PTH_AWS_AUTH}')" ;;
 esac
 missing=""
@@ -113,6 +114,8 @@ if [ "${PTH_AWS_AUTH:-}" = env ]; then
   export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null PTH_AWS_AUTH
   creds_msg() { echo "the pth-sim role credentials expired or were refused (PTH_AWS_AUTH=env; check pth-sim.yml's OIDC step and the role's trust)"; }
   creds_label="AWS role credentials unavailable"
+  # A role session the AWS API refuses (bad or revoked token) is a credential fault too.
+  SSO_ERRORS="$SSO_ERRORS|InvalidClientTokenId|UnrecognizedClient|SignatureDoesNotMatch|security token included in the request is invalid"
 else
   unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION
   export AWS_PROFILE=$PTH_AWS_PROFILE

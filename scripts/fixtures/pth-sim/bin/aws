@@ -4,6 +4,7 @@
 # Answers from env (no real AWS):
 #   FAKE_SSO=expired          every call fails with the AWS CLI's expired-SSO-token error (exit 255)
 #   FAKE_SSO=missing          every call fails with "Unable to locate credentials" (exit 253)
+#   FAKE_SSO=refused          every call fails with InvalidClientTokenId (exit 254): a refused role token
 #   FAKE_DEPLOYED / FAKE_DEPLOYED_2   digests the running prod tasks report (_2: a second task)
 #   FAKE_QUEUE                the queue image digest known to the service's ECR repository
 #   FAKE_TAGS                 space-separated tags on FAKE_DEPLOYED (default "master sha-1111111")
@@ -18,6 +19,7 @@ case "${FAKE_SSO_FROM:-} $1" in
 esac
 case "${FAKE_SSO:-}" in
   expired) echo "Error when retrieving token from sso: Token has expired and refresh failed" >&2; exit 255 ;;
+  refused) echo "An error occurred (InvalidClientTokenId) when calling the ListTasks operation: The security token included in the request is invalid." >&2; exit 254 ;;
   missing) echo "Unable to locate credentials. You can configure credentials by running \"aws configure\"." >&2; exit 253 ;;
 esac
 repo=""; digest=""; prev=""
