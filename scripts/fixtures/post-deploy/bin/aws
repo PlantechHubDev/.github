@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Fake aws for test-post-deploy-checks.sh. Logs argv (one line) to $AWS_LOG. No real AWS.
+# describe-services answers rollout states in turn from FAKE_ROLLOUT_SEQ (comma-separated, default
+# COMPLETED; the last one repeats), counting calls in $FAKE_STATE. FAKE_DIGEST is what the tasks run
+# (default $WANT_DIGEST); FAKE_ERRORS the number of ERROR events; FAKE_ALARM an alarm name in ALARM;
+# FAKE_CHILD a child manifest digest of WANT_DIGEST (ecr batch-get-image answers an index with it).
+echo "$*" >> "${AWS_LOG:-/dev/null}"
+case "$1 $2" in
+  "ecs describe-services")
+    n=$(cat "$FAKE_STATE" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$FAKE_STATE"
+    IFS=, read -r -a seq <<<"${FAKE_ROLLOUT_SEQ:-COMPLETED}"
+    i=$((n - 1)); [ "$i" -lt "${#seq[@]}" ] || i=$((${#seq[@]} - 1))
+    jq -nc --arg r "${seq[$i]}" '{services: [{runningCount: 1, desiredCount: 1, taskDefinition: "arn:td/example:1",
+      deployments: [{id: "ecs-svc/1", status: "PRIMARY", rolloutState: $r, taskDefinition: "arn:td/example:1"}]}]}' ;;
+  "ecs list-tasks")
+    if [[ " $* " == *" RUNNING "* ]]; then echo '{"taskArns":["arn:task/c/t1"]}'; else echo '{"taskArns":[]}'; fi ;;
+  "ecs describe-tasks")
+    jq -nc --arg d "${FAKE_DIGEST:-$WANT_DIGEST}" '{tasks: [{taskArn: "arn:task/c/t1", startedBy: "ecs-svc/1",
+      startedAt: 1, containers: [{name: "app", imageDigest: $d, runtimeId: "r1"}]}]}' ;;
+  "ecs describe-task-definition")
+    echo '{"taskDefinition":{"containerDefinitions":[{"name":"app","image":"registry.example/example-service:master","logConfiguration":{"logDriver":"awslogs","options":{"awslogs-group":"/ecs/example","awslogs-stream-prefix":"ecs"}}}]}}' ;;
+  "logs filter-log-events")
+    k=${FAKE_ERRORS:-0}; jq -nc --argjson k "$k" '{events: [range(0; $k) | {timestamp: 9999999999999, message: "ERROR boom"}]}' ;;
+  "cloudwatch describe-alarms")
+    if [ -n "${FAKE_ALARM:-}" ]; then jq -nc --arg a "$FAKE_ALARM" '{MetricAlarms: [{AlarmName: $a, StateValue: "ALARM"}]}'
+    else echo '{"MetricAlarms":[{"AlarmName":"prod-example-error-alarm","StateValue":"OK"}]}'; fi ;;
+  "ecr batch-get-image")
+    m=$(jq -nc --arg c "${FAKE_CHILD:-}" 'if $c == "" then {schemaVersion: 2, layers: []} else {schemaVersion: 2, manifests: [{digest: $c}]} end')
+    jq -nc --arg m "$m" '{images: [{imageManifest: $m}]}' ;;
+  *) echo "fake aws: unexpected call: $*" >&2; exit 99 ;;
+esac

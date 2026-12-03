@@ -21,7 +21,11 @@
 #               aws ecr batch-get-image in the repository of the service container's image. At
 #               least one task must run.
 #   deployment  the PRIMARY deployment's rolloutState is COMPLETED, and the service's
-#               runningCount equals its desiredCount
+#               runningCount equals its desiredCount. ECS can report IN_PROGRESS for a few
+#               seconds after the service is stable (.github#50), so while it is IN_PROGRESS the
+#               service is re-read every PDC_ROLLOUT_POLL_SECONDS (default 10) for at most
+#               PDC_ROLLOUT_WAIT_SECONDS (default 300) before any check runs; FAILED or a
+#               timeout fails the check, and every check uses the last read.
 #   logs        no log event matching ERROR at or after <since-iso> in the log streams of the
 #               PRIMARY deployment's tasks (startedBy = the deployment id), running or stopped
 #               (crash-replaced during the rollout; a stopped task that never started, with no
@@ -72,6 +76,17 @@ svc=$(aws ecs describe-services --cluster "$cluster" --services "$service" --out
   || readerr "describe $service"
 jq -e '.services[0]' <<<"$svc" >/dev/null 2>&1 || unknown "$service not found in $cluster"
 primary=$(jq -c '[.services[0].deployments[]? | select(.status == "PRIMARY")][0] // {}' <<<"$svc")
+# Wait out a rollout ECS still reports as IN_PROGRESS (.github#50): bounded, re-reading the service.
+WAIT=${PDC_ROLLOUT_WAIT_SECONDS:-300} POLL=${PDC_ROLLOUT_POLL_SECONDS:-10}
+[[ $WAIT =~ ^[0-9]+$ && $POLL =~ ^[1-9][0-9]*$ ]] || usage "PDC_ROLLOUT_WAIT_SECONDS must be a whole number and PDC_ROLLOUT_POLL_SECONDS a positive one"
+waited=0
+while [ "$(jq -r '.rolloutState // "none"' <<<"$primary")" = IN_PROGRESS ] && [ "$waited" -lt "$WAIT" ]; do
+  sleep "$POLL"; waited=$((waited + POLL))
+  svc=$(aws ecs describe-services --cluster "$cluster" --services "$service" --output json 2>"$err") \
+    || readerr "describe $service"
+  primary=$(jq -c '[.services[0].deployments[]? | select(.status == "PRIMARY")][0] // {}' <<<"$svc")
+done
+[ "$waited" -eq 0 ] || echo "post-deploy-checks: waited ${waited}s for the rollout (now $(jq -r '.rolloutState // "none"' <<<"$primary"))" >&2
 # tasks_of <RUNNING|STOPPED>: {"tasks": [...]} of the service's tasks in that desired status;
 # describe-tasks takes at most 100 tasks per call.
 tasks_of() {
@@ -137,7 +152,7 @@ fi
 # --- deployment
 rollout=$(jq -r '.rolloutState // "none"' <<<"$primary")
 running=$(jq -r '.services[0].runningCount // 0' <<<"$svc") desired=$(jq -r '.services[0].desiredCount // 0' <<<"$svc")
-if [ "$rollout" != COMPLETED ]; then bad deployment "the primary deployment is $rollout, not COMPLETED"
+if [ "$rollout" != COMPLETED ]; then bad deployment "the primary deployment is $rollout, not COMPLETED$( [ "$rollout" != IN_PROGRESS ] || echo " after waiting ${waited}s")"
 elif [ "$running" != "$desired" ]; then bad deployment "$running of $desired desired tasks running"
 else ok "deployment COMPLETED ($running of $desired tasks)"; fi
 
