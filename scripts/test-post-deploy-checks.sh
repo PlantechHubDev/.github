@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tests post-deploy-checks.sh with a fake aws (scripts/fixtures/post-deploy/bin), first for the
-# bounded rollout wait (.github#50), then each check's pass and fail. Polls are 1 s here.
+# Tests the bounded rollout wait of post-deploy-checks.sh (.github#50) with a fake aws that answers
+# rollout states in turn (scripts/fixtures/post-deploy/bin), plus a few check failures. The script's
+# other cases are in test-ecs-deploy.sh (its pdc section). Polls are 1 s here.
 # Usage: bash scripts/test-post-deploy-checks.sh   (exit 0 when every case passes)
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -29,6 +30,8 @@ FAKE_ROLLOUT_SEQ=IN_PROGRESS,IN_PROGRESS,COMPLETED run "in progress, then comple
 has "in progress, then completed: says it waited" "waited 2s for the rollout (now COMPLETED)"
 has "in progress, then completed: deployment PASS" "PASS deployment COMPLETED"
 calls "in progress, then completed: three reads" 3
+last_ds=$(grep -n "^ecs describe-services" "$AWS_LOG" | tail -n 1 | cut -d: -f1); first_lt=$(grep -n "^ecs list-tasks" "$AWS_LOG" | head -n 1 | cut -d: -f1)
+if [ -n "$last_ds" ] && [ -n "$first_lt" ] && [ "$last_ds" -lt "$first_lt" ]; then pass "in progress, then completed: tasks read after the wait"; else fail "in progress, then completed: tasks read after the wait" "describe-services line $last_ds, list-tasks line $first_lt"; fi
 FAKE_ROLLOUT_SEQ=IN_PROGRESS,FAILED run "in progress, then failed: fails" 1
 has "failed: named" "FAIL deployment: the primary deployment is FAILED, not COMPLETED"
 calls "failed: stops reading once FAILED" 2

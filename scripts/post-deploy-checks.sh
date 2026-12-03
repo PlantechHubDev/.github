@@ -84,6 +84,7 @@ while [ "$(jq -r '.rolloutState // "none"' <<<"$primary")" = IN_PROGRESS ] && [ 
   sleep "$POLL"; waited=$((waited + POLL))
   svc=$(aws ecs describe-services --cluster "$cluster" --services "$service" --output json 2>"$err") \
     || readerr "describe $service"
+  jq -e '.services[0]' <<<"$svc" >/dev/null 2>&1 || unknown "$service not found in $cluster"
   primary=$(jq -c '[.services[0].deployments[]? | select(.status == "PRIMARY")][0] // {}' <<<"$svc")
 done
 [ "$waited" -eq 0 ] || echo "post-deploy-checks: waited ${waited}s for the rollout (now $(jq -r '.rolloutState // "none"' <<<"$primary"))" >&2
