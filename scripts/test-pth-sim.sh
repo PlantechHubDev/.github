@@ -243,10 +243,10 @@ for mode in expired refused; do
   out=$(roleenv FAKE_SSO=$mode bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" 2>&1); code=$?
   if [ "$code" = 4 ]; then pass "role: $mode credentials exit 4"; else fail "role: $mode credentials exit 4" "exit $code; output: $out"; fi
   has "role: $mode credentials name the role, not sso login" "role credentials expired or were refused"
+  if [[ $out == *"aws sso login"* ]]; then fail "role: $mode credentials give no sso-login hint" "$out"; else pass "role: $mode credentials give no sso-login hint"; fi
 done
 out=$(FAKE_SSO=refused bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" 2>&1); code=$?
 if [ "$code" = 2 ]; then pass "profile: a refused token stays a resolver error (exit 2)"; else fail "profile: a refused token stays a resolver error (exit 2)" "exit $code; output: $out"; fi
-if [[ $out == *"aws sso login"* ]]; then fail "role: no sso-login hint" "$out"; else pass "role: no sso-login hint"; fi
 : > "$STACK_LOG"
 out=$(roleenv FAKE_SSO_FROM=sts bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" 2>&1); code=$?
 if [ "$code" = 4 ]; then pass "role: credentials expiring during the stack wait exit 4"; else fail "role: credentials expiring during the stack wait exit 4" "exit $code; output: $out"; fi
