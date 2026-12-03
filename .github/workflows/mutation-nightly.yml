@@ -35,9 +35,10 @@
 # A changed test whose production class does not exist (a test named after no class)
 # is dropped from the targets, so a night with only such changes skips PIT.
 #
-# Each night it runs PIT only on what changed on develop since the last successful run
+# Each night it runs PIT only on what changed on the default branch (develop in a develop-first repo,
+# master in a trunk repo) since the last successful run
 # (the `mutation-state` artifact holds that run's SHA). With no recorded SHA, an expired
-# artifact or a SHA that is not an ancestor of develop, it runs the whole project, and
+# artifact or a SHA that is not an ancestor of that branch, it runs the whole project, and
 # its first run files every survivor. A night with no src/main or src/test change skips
 # PIT but still records the SHA. One open issue per production class, titled
 # "Mutation survivors: <fully.qualified.Class>", label mutation-survivor, created with
@@ -93,10 +94,11 @@ jobs:
       # Caller workflow file: the last successful run of it names the last tested SHA.
       CALLER_WORKFLOW: mutation-nightly.yml
     steps:
-      - name: Check out develop with full history
+      # No ref: a scheduled run checks out the default branch (github.ref), a dispatched run the branch it
+      # was dispatched on. Never hard-code develop: a trunk repo has none (.github#48).
+      - name: Check out the default branch with full history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: develop
           fetch-depth: 0
           persist-credentials: false
 
