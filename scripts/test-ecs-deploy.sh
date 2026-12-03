@@ -224,6 +224,8 @@ LG=/example/log-group AP=example-service-prod-
 NEW3=ecs/app/t3 NEW4=ecs/app/t4 OLD=ecs/app/t1
 FAKE_LOG_EVENTS="$((SINCE_MS - 1000)) $NEW3 ERROR before the deploy"$'\n'"$((SINCE_MS + 1000)) $NEW3 INFO started"
 FAKE_ALARMS="${AP}cpu:OK ${AP}5xx:INSUFFICIENT_DATA other-service-prod-cpu:ALARM"
+# No real waiting here: the bounded rollout wait (.github#50) is covered in test-post-deploy-checks.sh.
+export PDC_ROLLOUT_POLL_SECONDS=1 PDC_ROLLOUT_WAIT_SECONDS=0
 pdc() { run "$1" "$2" post-deploy-checks.sh "${@:3}"; }
 ARGS=("$CL" "$SV" "$A" "$SINCE" "$LG" "$AP")
 pdc "checks: all pass exits 0" 0 "${ARGS[@]}"
