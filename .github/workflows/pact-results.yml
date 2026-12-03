@@ -1,0 +1,233 @@
+name: pact-results
+
+# Reusable provider side of the contract (Pact) results: verifies the consumers' published contracts against the
+# calling service and publishes the per-interaction results as ghcr.io/plantechhubdev/pact-results-<provider>:default,
+# which the consumers' pull request gates read. Every run verifies the default contracts and the pr-<n> contracts of
+# the last 14 days, so a consumer PR's interactions get results before it merges and republishing :default never drops
+# them. The caller owns `on:` (push to its trunks, a daily schedule, workflow_dispatch); the job runs only on the
+# default branch (a schedule run always does).
+#
+# Caller:
+#   permissions:
+#     contents: read
+#     packages: write
+#   jobs:
+#     results:
+#       uses: PlantechHubDev/.github/.github/workflows/pact-results.yml@<tag>
+#       with:
+#         provider: <service>
+#         consumers: pacts-consumer-a pacts-consumer-b
+#         test-filter: '*contracts.ProviderPactVerificationTest'
+#         pending-test-filter: '*contracts.ProviderPendingPactVerificationTest'   # optional
+#         mysql-test-image: ghcr.io/plantechhubdev/pth-mysql-test:<tag>            # only if the tests use it
+#         checks-ref: <tag>
+#       secrets:
+#         PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
+
+on:
+  workflow_call:
+    inputs:
+      provider:
+        description: The provider service name; the pacts' provider name MUST equal it. Names the results package pact-results-<provider>.
+        type: string
+        required: true
+      consumers:
+        description: Space-separated GHCR package names of the consumer contracts to verify, e.g. "pacts-consumer-a pacts-consumer-b". Keep in step with the caller's pact-fetch-consumers, since a consumer verified in CI but missing here never gets results.
+        type: string
+        required: true
+      test-filter:
+        description: Gradle --tests pattern of the active verification test, e.g. '*contracts.ProviderPactVerificationTest'.
+        type: string
+        required: true
+      pending-test-filter:
+        description: Gradle --tests pattern of the pending verification test (pacts of consumers named <consumer>.pending). Empty skips the pending runs.
+        type: string
+        default: ''
+      mysql-test-image:
+        description: Exact pth-mysql-test image (ghcr.io/plantechhubdev/pth-mysql-test:<tag>) the tests need, or empty for none. Pulled with the job's GITHUB_TOKEN, so the package must grant the calling repo Read.
+        type: string
+        default: ''
+      checks-ref:
+        description: Tag of PlantechHubDev/.github whose scripts/pact scripts the job uses. A reusable workflow cannot read its own ref, so the caller passes the tag it calls this workflow at.
+        type: string
+        required: true
+    secrets:
+      PUBLISH_TOKEN:
+        description: Token Gradle uses to read the published libraries (same secret as java-service-ci.yml).
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  results:
+    # The caller triggers on every trunk; only the default branch publishes results. A schedule run always runs on
+    # the default branch and its payload may carry no repository, so it passes without the comparison. In a reusable
+    # workflow github.event is the caller's event.
+    if: github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    # Two runs must not publish at once; a queued run waits instead of cancelling a publish half way. On the job (not
+    # the workflow) so a skipped run (non-default branch) never takes or cancels the slot.
+    concurrency:
+      group: pact-results
+      cancel-in-progress: false
+    env:
+      PROVIDER: ${{ inputs.provider }}
+      CONSUMERS: ${{ inputs.consumers }}
+      TEST_FILTER: ${{ inputs.test-filter }}
+      PENDING_TEST_FILTER: ${{ inputs.pending-test-filter }}
+
+    steps:
+      - name: Check out the commit (the job runs on the default branch only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out the shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: PlantechHubDev/.github
+          ref: ${{ inputs.checks-ref }}
+          path: .pth-checks
+          persist-credentials: false
+
+      - name: Set up JDK
+        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: zulu
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+
+      - name: Log in to GHCR (pth-mysql-test image)
+        if: inputs.mysql-test-image != ''
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull test DB image (fail fast)
+        if: inputs.mysql-test-image != ''
+        timeout-minutes: 3
+        env:
+          IMAGE: ${{ inputs.mysql-test-image }}
+        run: |
+          timeout 120 docker pull "$IMAGE" || { echo "::error::Cannot pull $IMAGE. It must be published by plantechhubdev/platform-tests (publish-mysql-test workflow), and its package settings (Manage Actions access) must give this repo Read. See platform-tests docs/testing-strategy.md (merge prerequisites)."; exit 1; }
+          echo "PTH_MYSQL_TEST_IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          # This job holds packages: write; don't leave that token in ~/.docker/config.json while the tests run.
+          docker logout ghcr.io
+
+      - name: Install oras
+        run: bash .pth-checks/scripts/pact/install-oras.sh
+
+      - name: Fetch the contracts
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          shopt -s nullglob
+          scripts=.pth-checks/scripts/pact
+          export ORAS_REGISTRY_CONFIG="$RUNNER_TEMP/oras-auth.json"
+          trap 'oras logout --registry-config "$ORAS_REGISTRY_CONFIG" ghcr.io >/dev/null 2>&1 || true; rm -f "${ORAS_REGISTRY_CONFIG:?}"' EXIT
+          printf %s "$GHCR_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --registry-config "$ORAS_REGISTRY_CONFIG" --password-stdin || exit 1
+          unset GHCR_TOKEN
+
+          # Always the --pr-tags layout (<root>/default/<pkg>, <root>/pr-<n>/<pkg>), which results.sh reads: the default
+          # contracts and the pr-<n> ones of the last 14 days, on every run.
+          pacts="$RUNNER_TEMP/pacts"
+          # shellcheck disable=SC2086  # CONSUMERS is a space-separated list of fixed package names
+          bash "$scripts/oci-pull.sh" --pr-tags 14 "$pacts" $CONSUMERS || exit 1
+          for pkg in $CONSUMERS; do
+            [ -n "$(echo "$pacts/default/$pkg"/*.json)" ] || echo "::warning::$pkg: no default contract fetched (not published yet, or no Actions access grant); nothing of it is verified"
+          done
+
+      - name: Verify the contracts
+        id: verify
+        env:
+          ORG_GRADLE_PROJECT_GITHUB_USER: ${{ github.actor }}
+          ORG_GRADLE_PROJECT_GITHUB_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -uo pipefail
+          shopt -s nullglob
+          scripts=.pth-checks/scripts/pact
+          pacts="$RUNNER_TEMP/pacts"
+          echo "publish=false" >> "$GITHUB_OUTPUT"
+
+          rc=0
+          for dir in "$pacts"/*/; do
+            source=$(basename "$dir")
+            reports="build/reports/pact-results/$source"
+            echo "::group::Verify $source contracts"
+            run=0
+            PACT_FOLDER="$dir" PACT_REPORT_DIR="$reports" \
+              ./gradlew cleanTest test --tests "$TEST_FILTER" || run=$?
+            echo "::endgroup::"
+            bash "$scripts/show-summary.sh" "$reports" "$dir" "$PROVIDER" || run=1
+            # Pending pacts (<consumer>.pending) verify in their own run and report folder, because pact-jvm names the
+            # report <provider>.json; the copy lands where results.sh reads it. A pending mismatch never fails the run.
+            # With no pending-test-filter the pending runs are skipped.
+            if [ -n "$PENDING_TEST_FILTER" ]; then
+              echo "::group::Verify $source pending contracts"
+              PACT_FOLDER="$dir" PACT_REPORT_DIR="build/reports/pact-pending/$source" \
+                ./gradlew cleanTest test --tests "$PENDING_TEST_FILTER" \
+                || echo "::notice::the pending verification run for $source failed; its interactions are recorded as failed"
+              echo "::endgroup::"
+              # Gradle hides test output; surface the pending warnings as annotations (not via show-summary.sh, whose
+              # active-pact count check does not apply to pending pacts).
+              grep -h '^::warning::' "build/reports/pact-pending/$source/pending-warnings.txt" 2>/dev/null || true
+              pending_report="build/reports/pact-pending/$source/$PROVIDER.json"
+              [ ! -f "$pending_report" ] || cp "$pending_report" "$reports/$PROVIDER.pending.json"
+            fi
+            if [ "$run" -ne 0 ]; then
+              if [ "$source" = default ]; then
+                echo "::error::The default contracts do not verify"
+                rc=1
+              else
+                echo "::notice::$source contracts do not verify (recorded as failed in the results; this does not fail the run)"
+              fi
+            fi
+          done
+
+          out="$RUNNER_TEMP/pact-results-out"
+          mkdir -p "$out"
+          bash "$scripts/results.sh" "$PROVIDER" "$pacts" build/reports/pact-results "$SHA" > "$out/pact-results.json" || exit 1
+          jq -r '.interactions[] | "\(.source) \(.consumer): \(.description): \(.status)"' "$out/pact-results.json"
+          # Empty results would arm the consumers' gates against nothing; publish only when default was verified.
+          if ! jq -e '[.interactions[] | select(.source == "default")] | length > 0' "$out/pact-results.json" >/dev/null; then
+            # A manual run is how a provider checks its onboarding: nothing to publish there is a misconfiguration
+            # (a consumer name typo or a missing Read grant), so it fails instead of looking green.
+            if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+              echo "::error::No default contract was fetched for any of: $CONSUMERS. Not publishing pact-results-$PROVIDER. Check the consumer package names and their Read grants."
+              exit 1
+            fi
+            echo "::warning::No default contract was fetched for any of: $CONSUMERS. Not publishing pact-results-$PROVIDER."
+            exit "$rc"
+          fi
+          # The results publish even when the default contracts fail to verify (rc 1), so consumers see the failures.
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          exit "$rc"
+
+      - name: Publish the results
+        if: ${{ !cancelled() && steps.verify.outputs.publish == 'true' }}
+        env:
+          # A schedule run's payload may carry no repository; it always runs on the default branch.
+          EVENT_DEFAULT_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -uo pipefail
+          scripts=.pth-checks/scripts/pact
+          export ORAS_REGISTRY_CONFIG="$RUNNER_TEMP/oras-auth.json"
+          trap 'oras logout --registry-config "$ORAS_REGISTRY_CONFIG" ghcr.io >/dev/null 2>&1 || true; rm -f "${ORAS_REGISTRY_CONFIG:?}"' EXIT
+          printf %s "$GHCR_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --registry-config "$ORAS_REGISTRY_CONFIG" --password-stdin || exit 1
+          unset GHCR_TOKEN
+          bash "$scripts/oci-push.sh" "pact-results-$PROVIDER" "$RUNNER_TEMP/pact-results-out" "$SHA" || exit 1
