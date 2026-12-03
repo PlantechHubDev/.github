@@ -50,7 +50,7 @@ has "unknown digest: names the repository" "$err" "example-service"
 
 FAKE_SSO=expired run "expired SSO exits 4" 4 example-service "$D"
 has "expired SSO: plain message" "$err" "SSO session expired: run aws sso login"
-AWS_PROFILE= AWS_ACCESS_KEY_ID=AKIAFAKEROLE FAKE_SSO=expired run "expired env credentials exit 4" 4 example-service "$D"
+AWS_PROFILE='' AWS_ACCESS_KEY_ID=AKIAFAKEROLE FAKE_SSO=expired run "expired env credentials exit 4" 4 example-service "$D"
 has "expired env credentials: no sso-login hint" "$err" "the AWS credentials in the environment expired or were refused"
 FAKE_SSO=missing run "missing credentials exits 4" 4 example-service "$D"
 
