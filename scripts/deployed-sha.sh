@@ -28,7 +28,11 @@ SSO_ERRORS='Token has expired|refresh failed|SSO session .*(expired|invalid)|sso
 err=$(mktemp); trap 'rm -f "$err"' EXIT
 if ! json=$(aws ecr describe-images --repository-name "$svc" --image-ids "imageDigest=$digest" --output json 2>"$err"); then
   if grep -Eqi -- "$SSO_ERRORS" "$err"; then
-    echo "deployed-sha: SSO session expired: run aws sso login ${AWS_PROFILE:+--profile $AWS_PROFILE} ($(head -n 1 "$err"))" >&2
+    if [ -n "${AWS_PROFILE:-}" ] || [ -z "${AWS_ACCESS_KEY_ID:-}" ]; then
+      echo "deployed-sha: SSO session expired: run aws sso login ${AWS_PROFILE:+--profile $AWS_PROFILE} ($(head -n 1 "$err"))" >&2
+    else
+      echo "deployed-sha: the AWS credentials in the environment expired or were refused ($(head -n 1 "$err"))" >&2
+    fi
     exit 4
   fi
   die "cannot read $digest in ECR repository $svc: $(head -n 1 "$err")"

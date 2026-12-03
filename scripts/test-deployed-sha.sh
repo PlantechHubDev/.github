@@ -50,6 +50,8 @@ has "unknown digest: names the repository" "$err" "example-service"
 
 FAKE_SSO=expired run "expired SSO exits 4" 4 example-service "$D"
 has "expired SSO: plain message" "$err" "SSO session expired: run aws sso login"
+AWS_PROFILE= AWS_ACCESS_KEY_ID=AKIAFAKEROLE FAKE_SSO=expired run "expired env credentials exit 4" 4 example-service "$D"
+has "expired env credentials: no sso-login hint" "$err" "the AWS credentials in the environment expired or were refused"
 FAKE_SSO=missing run "missing credentials exits 4" 4 example-service "$D"
 
 FAKE_GH_EXIT=1 FAKE_GH_ERR="gh: No commit found for SHA: 1111111 (HTTP 422)" run "gh lookup failure exits 2" 2 example-service "$D"

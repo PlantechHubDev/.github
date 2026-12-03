@@ -219,4 +219,37 @@ if [ "$code" != 0 ]; then pass "SIGTERM: exits non-zero"; else fail "SIGTERM: ex
 logs "SIGTERM: stack released" "$STACK_LOG" "released"
 logs "SIGTERM: env:down ran" "$NPM_LOG" "run env:down"
 last "SIGTERM: RESULT is the last line" "RESULT 143"
+# --- role credentials (PTH_AWS_AUTH=env, .github#46): pth-sim.yml's OIDC step exported a read-only
+# role's credentials. No SSO profile is needed or used, and platform-tests gets the same mode.
+ROLE=(PTH_AWS_AUTH=env AWS_ACCESS_KEY_ID=AKIAFAKEROLE AWS_SECRET_ACCESS_KEY=fake AWS_SESSION_TOKEN=fake)
+roleenv() { env -u PTH_AWS_PROFILE "${ROLE[@]}" AWS_PROFILE=stray AWS_DEFAULT_PROFILE=stray "$@"; }
+: > "$AWS_LOG"; : > "$NPM_LOG"; : > "$NPM_ENV_LOG"; : > "$STACK_LOG"; : > "$GITHUB_STEP_SUMMARY"
+out=$(roleenv bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" 2>&1); code=$?
+if [ "$code" = 0 ]; then pass "role: passes without PTH_AWS_PROFILE"; else fail "role: passes without PTH_AWS_PROFILE" "exit $code; output: $out"; fi
+last "role: RESULT 0 is the last line" "RESULT 0"
+logs "role: aws uses the role's key" "$AWS_LOG" "[key AKIAFAKEROLE]"
+nologs "role: aws never uses a profile" "$AWS_LOG" "[profile stray]"
+nologs "role: aws never uses the runner profile" "$AWS_LOG" "[profile profile-a]"
+logs "role: aws reads no config file from disk" "$AWS_LOG" "[config /dev/null]"
+logs "role: env:up gets PTH_AWS_AUTH=env, the key and no profile" "$NPM_ENV_LOG" "PTH_AWS_AUTH=env AWS_PROFILE= KEY=set"
+: > "$AWS_LOG"; : > "$NPM_LOG"; : > "$STACK_LOG"
+out=$(env -u PTH_AWS_PROFILE -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY PTH_AWS_AUTH=env bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" 2>&1); code=$?
+if [ "$code" = 4 ]; then pass "role: missing credentials exits 4"; else fail "role: missing credentials exits 4" "exit $code; output: $out"; fi
+has "role: missing credentials names the OIDC step" "role credentials are missing"
+empty "role: missing credentials makes no aws call" "$AWS_LOG"
+empty "role: missing credentials takes no stack" "$STACK_LOG"
+last "role: missing credentials RESULT 4 last" "RESULT 4"
+out=$(roleenv FAKE_SSO=missing bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" 2>&1); code=$?
+if [ "$code" = 4 ]; then pass "role: rejected credentials exit 4"; else fail "role: rejected credentials exit 4" "exit $code; output: $out"; fi
+has "role: rejected credentials name the role, not sso login" "role credentials expired or were refused"
+if [[ $out == *"aws sso login"* ]]; then fail "role: no sso-login hint" "$out"; else pass "role: no sso-login hint"; fi
+: > "$STACK_LOG"
+out=$(roleenv FAKE_SSO_FROM=sts bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" 2>&1); code=$?
+if [ "$code" = 4 ]; then pass "role: credentials expiring during the stack wait exit 4"; else fail "role: credentials expiring during the stack wait exit 4" "exit $code; output: $out"; fi
+has "role: expiry during the wait names the role" "role credentials expired or were refused"
+logs "role: expiry during the wait releases the stack" "$STACK_LOG" "released"
+out=$(env "${ROLE[@]}" PTH_AWS_AUTH=oidc bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" 2>&1); code=$?
+if [ "$code" = 64 ]; then pass "role: an unknown PTH_AWS_AUTH exits 64"; else fail "role: an unknown PTH_AWS_AUTH exits 64" "exit $code; output: $out"; fi
+has "role: an unknown PTH_AWS_AUTH is named" "PTH_AWS_AUTH"
+
 exit $status

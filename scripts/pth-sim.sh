@@ -8,12 +8,17 @@
 # public repo; a missing one is exit 64 naming every missing one):
 #   PTH_ECS_CLUSTER           the prod ECS cluster name
 #   PTH_ECS_SERVICE_TEMPLATE  the prod ECS service name, with {short} for <service> minus -service
-#   PTH_AWS_PROFILE           the read-only AWS SSO profile
+#   PTH_AWS_PROFILE           the read-only AWS SSO profile (not needed with PTH_AWS_AUTH=env)
 #   PTH_STACK_LIB             path of the handbook's pth-stack library
 #   PT_REF                    path of the handbook's pt-ref
 #   PTH_PT_DIR                path of the platform-tests clone (worktrees go in its .worktrees/)
 #   PTH_DEMO_DIR              the demo checkout platform-tests builds the portal from
 #   PTH_DOCKER_HOST           the Docker daemon socket, as a DOCKER_HOST value
+#
+# PTH_AWS_AUTH=env (.github#46, set by pth-sim.yml when the caller passes aws-role-arn): the AWS
+# credentials are the read-only pth-sim role's, exported by the workflow's OIDC step. They are
+# used as they are, no profile or file on disk can stand in for them, and platform-tests gets the
+# same mode. Without it, the runner's SSO profile (PTH_AWS_PROFILE) is used, as before.
 #
 # Steps, in order:
 #   1. Check the arguments, the runner environment, MG_HEAD_REF (the merge_group head_ref, refs/heads/gh-readonly-queue/<base>/pr-<n>-<sha>;
@@ -43,7 +48,7 @@
 #
 # Exit: 0 pass; 1 simulation failed (env:up or tests); 2 resolver or setup error (ECS, ECR,
 # deployed sha, pt-ref, stack lease, worktree or npm ci); 3 more than one paired platform-tests
-# change; 4 AWS SSO expired; 5 queue entry gone (its merge-queue branch no longer exists); 64
+# change; 4 AWS credentials unavailable (SSO expired, or the role's credentials missing or refused); 5 queue entry gone (its merge-queue branch no longer exists); 64
 # usage. Prints "RESULT <rc>" last.
 set -uo pipefail
 
@@ -84,6 +89,11 @@ usage() { echo "usage: pth-sim.sh <service> <sha256:digest> <queue-sha>" >&2; fi
 [[ $svc =~ ^[a-z0-9][a-z0-9-]*-service$ ]] || usage "service must be the repo/ECR name ending in -service (got '$svc')"
 [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || usage "digest must be sha256:<64 hex> (got '$digest'): the queue image job gave no digest"
 [[ $queue =~ ^[0-9a-f]{40}$ ]] || usage "queue sha must be 40 hex (got '$queue')"
+case "${PTH_AWS_AUTH:-}" in
+  "") ;;
+  env) RUNNER_ENV=${RUNNER_ENV/PTH_AWS_PROFILE /} ;;
+  *) usage "PTH_AWS_AUTH must be unset or env (got '${PTH_AWS_AUTH}')" ;;
+esac
 missing=""
 for v in $RUNNER_ENV; do [ -n "${!v:-}" ] || missing="$missing $v"; done
 [ -z "$missing" ] || usage "the pth-test runner's environment must set:$missing"
@@ -96,9 +106,23 @@ qbranch=${MG_HEAD_REF:-}; qbranch=${qbranch#refs/heads/}
 [[ ${GITHUB_REPOSITORY:-} =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || usage "GITHUB_REPOSITORY must be <owner>/<repo> (got '${GITHUB_REPOSITORY:-}')"
 short=${svc%-service}
 
-# Read-only AWS through the runner's SSO profile, as platform-tests lib/aws.ts (awsEnv) does.
-unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION
-export AWS_PROFILE=$PTH_AWS_PROFILE AWS_REGION=us-east-1
+# Read-only AWS, as platform-tests lib/aws.ts (awsEnv) does: the role's exported credentials with
+# PTH_AWS_AUTH=env, else the runner's SSO profile. creds_msg: what exit 4 says for each.
+if [ "${PTH_AWS_AUTH:-}" = env ]; then
+  unset AWS_PROFILE AWS_DEFAULT_PROFILE
+  export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null PTH_AWS_AUTH
+  creds_msg() { echo "the pth-sim role credentials expired or were refused (PTH_AWS_AUTH=env; check pth-sim.yml's OIDC step and the role's trust)"; }
+  creds_label="AWS role credentials unavailable"
+else
+  unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION
+  export AWS_PROFILE=$PTH_AWS_PROFILE
+  creds_msg() { echo "SSO session expired: run aws sso login --profile $AWS_PROFILE"; }
+  creds_label="AWS SSO expired"
+fi
+export AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1
+if [ "${PTH_AWS_AUTH:-}" = env ] && { [ -z "${AWS_ACCESS_KEY_ID:-}" ] || [ -z "${AWS_SECRET_ACCESS_KEY:-}" ]; }; then
+  finish 4 "PTH_AWS_AUTH=env but the role credentials are missing (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY unset: did pth-sim.yml's OIDC step run?)" "$creds_label"
+fi
 
 err=$(mktemp); trap 'rm -f "$err"' EXIT
 
@@ -116,7 +140,7 @@ fi
 awsj() {
   if J=$(aws "$@" --output json 2>"$err"); then return 0; fi
   if grep -Eqi -- "$SSO_ERRORS" "$err"; then
-    finish 4 "SSO session expired: run aws sso login --profile $AWS_PROFILE ($(head -n 1 "$err"))" "AWS SSO expired"
+    finish 4 "$(creds_msg) ($(head -n 1 "$err"))" "$creds_label"
   fi
   finish 2 "aws $1 $2 failed: $(head -n 1 "$err")" "resolver error"
 }
@@ -138,7 +162,7 @@ esac
 [[ $running =~ ^sha256:[0-9a-f]{64}$ ]] || finish 2 "$ecs reports a malformed digest '$running'" "resolver error"
 
 aws ecr describe-images --repository-name "$svc" --image-ids "imageDigest=$digest" --output json >/dev/null 2>"$err" \
-  || { grep -Eqi -- "$SSO_ERRORS" "$err" && finish 4 "SSO session expired: run aws sso login --profile $AWS_PROFILE" "AWS SSO expired"
+  || { grep -Eqi -- "$SSO_ERRORS" "$err" && finish 4 "$(creds_msg)" "$creds_label"
        finish 2 "queue digest $digest is not an image in $svc's ECR repository: $(head -n 1 "$err")" "resolver error"; }
 awsj ecr describe-repositories --repository-names "$svc"
 uri=$(jq -r '.repositories[0].repositoryUri // empty' <<<"$J")
@@ -148,7 +172,7 @@ uri=$(jq -r '.repositories[0].repositoryUri // empty' <<<"$J")
 deployed=$(bash "$HERE/deployed-sha.sh" "$svc" "$running"); rc=$?
 case $rc in
   0) ;;
-  4) finish 4 "SSO session expired: run aws sso login --profile $AWS_PROFILE" "AWS SSO expired" ;;
+  4) finish 4 "$(creds_msg)" "$creds_label" ;;
   *) finish 2 "cannot resolve the commit of the running digest $running (deployed-sha.sh exit $rc)" "resolver error" ;;
 esac
 
@@ -177,7 +201,7 @@ export PTH_PT_REF="$ptref"
 pth_stack_try; t=$?
 if [ "$t" = 75 ]; then echo "pth-sim: waiting for a pth-test stack (all busy); the job's timeout bounds the wait"; pth_stack_take
 elif [ "$t" != 0 ]; then exit "$t"; fi
-# The SSO session may have expired while the run waited for a stack: re-check before env:up.
+# The credentials may have expired while the run waited for a stack: re-check before env:up.
 if ! aws sts get-caller-identity --output json >/dev/null 2>"$err"; then
   if grep -Eqi -- "$SSO_ERRORS" "$err"; then : > "$state/sso"; exit 4; fi
   echo "pth-sim: aws sts get-caller-identity failed: $(head -n 1 "$err")" >&2; exit 2
@@ -203,7 +227,7 @@ wait "$pid"; rc=$?
 trap - INT TERM HUP
 if [ -e "$state/sso" ]; then
   rm -rf "$state"
-  finish 4 "SSO session expired: run aws sso login --profile $AWS_PROFILE (it expired while the run waited for a stack)" "AWS SSO expired"
+  finish 4 "$(creds_msg) (it expired while the run waited for a stack)" "$creds_label"
 fi
 if [ ! -e "$state/ran" ]; then
   rm -rf "$state"
