@@ -107,8 +107,8 @@ jobs:
             exit 1
           fi
 
-      # No ref: a scheduled run checks out the default branch (github.ref), a dispatched run the branch it
-      # was dispatched on. Never hard-code develop: a trunk repo has none (.github#48).
+      # No ref: a scheduled run checks out the default branch (github.ref); a dispatched run is on the
+      # default branch too (the step above refuses any other). Never hard-code develop: a trunk repo has none (.github#48).
       - name: Check out the default branch with full history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -311,7 +311,8 @@ jobs:
   alert:
     # Runs after every nightly, red or green, so a red one reaches someone (.github#33).
     needs: mutation
-    if: always()
+    # Not for a dispatch refused for coming from another branch: that's an operator mistake, not a red nightly.
+    if: always() && (github.event_name != 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
