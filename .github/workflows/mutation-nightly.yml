@@ -94,6 +94,19 @@ jobs:
       # Caller workflow file: the last successful run of it names the last tested SHA.
       CALLER_WORKFLOW: mutation-nightly.yml
     steps:
+      # A dispatched run must come from the default branch: from another branch it would test and record
+      # unmerged code (scheduled runs always use the default branch).
+      - name: Refuse a dispatch from another branch
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$REF_NAME" != "$DEFAULT_BRANCH" ]; then
+            echo "::error::dispatch mutation-nightly from the default branch ($DEFAULT_BRANCH), not $REF_NAME"
+            exit 1
+          fi
+
       # No ref: a scheduled run checks out the default branch (github.ref), a dispatched run the branch it
       # was dispatched on. Never hard-code develop: a trunk repo has none (.github#48).
       - name: Check out the default branch with full history
