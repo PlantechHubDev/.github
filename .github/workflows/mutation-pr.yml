@@ -48,6 +48,10 @@ on:
         description: Tag of PlantechHubDev/.github whose scripts this run uses (mutation-pr.sh, mutation-survivors.py). A reusable workflow cannot read its own ref, so the default is bumped in each release; callers normally leave it.
         type: string
         default: v2.7.1
+      timeout-minutes:
+        description: Minutes before the pit job is cancelled. Leave the default; a repo raises it only when a PR mutates far more classes than usual, such as a new repo's first PR, where every class is changed (issue 55).
+        type: number
+        default: 30
     secrets:
       PUBLISH_TOKEN:
         description: Reads com.plantechhub packages from GitHub Packages (Maven) during the Gradle build.
@@ -62,7 +66,7 @@ jobs:
     # the build would fail; skipped for Dependabot PRs, like java-service-ci.yml's test job.
     if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
       packages: read
