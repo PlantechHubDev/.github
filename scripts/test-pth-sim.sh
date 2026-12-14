@@ -271,28 +271,32 @@ done
 # --- portal mode (PTH_PORTAL_IMAGE=true, from pth-sim.yml's portal-image input). The portal repo is not
 # a <short>-service name, so its prod ECS service comes from PTH_ECS_SERVICE (ecs-service input).
 # PTH_PORTAL_BUILD (portal-build input): source (default; developer decision 2026-12-14) has
-# platform-tests build the portal from the queue commit (PTH_PORTAL_REF) for the stack, because a
+# platform-tests build the portal from the queue commit (PTH_PORTAL_REF=origin/<queue branch>) for the stack, because a
 # prod-built portal image carries prod-only settings; image runs env:up on the queue image by digest.
-POR=planning-portal
-portal() { FAKE_SERVICE=$POR GITHUB_REPOSITORY=PlantechHubDev/$POR PTH_ECS_SERVICE=prod-portal-svc PTH_PORTAL_IMAGE=true "$@"; }
+POR=example-portal
+portal() { FAKE_SERVICE=$POR GITHUB_REPOSITORY=PlantechHubDev/$POR PTH_ECS_SERVICE=prod-example-portal-svc PTH_PORTAL_IMAGE=true "$@"; }
 portal run "portalModeAcceptsNonServiceName: '$POR' exits 0" 0 $POR "$Q" "$QSHA"
 last "portalModeAcceptsNonServiceName: RESULT 0 is the last line" "RESULT 0"
-logs "portalModeAcceptsNonServiceName: ecs-service names the prod service" "$AWS_LOG" "ecs list-tasks --cluster cluster-a --service-name prod-portal-svc --desired-status RUNNING"
+logs "portalModeAcceptsNonServiceName: ecs-service names the prod service" "$AWS_LOG" "ecs list-tasks --cluster cluster-a --service-name prod-example-portal-svc --desired-status RUNNING"
 logs "portalModeAcceptsNonServiceName: queue digest checked in the portal's repo" "$AWS_LOG" "ecr describe-images --repository-name $POR --image-ids imageDigest=$Q"
 logs "portalModeAcceptsNonServiceName: pt-ref in release mode for the portal" "$PT_LOG" "$POR --release $DEPLOYED..$QSHA"
 portal run "portalModeBuildsFromQueueCommit (default): exits 0" 0 $POR "$Q" "$QSHA"
 logs "portalModeBuildsFromQueueCommit: env:up -- --portal --prod-fleet" "$NPM_LOG" "run env:up -- --portal --prod-fleet"
 nologs "portalModeBuildsFromQueueCommit: no --portal-image" "$NPM_LOG" "--portal-image"
 nologs "portalModeBuildsFromQueueCommit: no --image" "$NPM_LOG" "--image "
-logs "portalModeBuildsFromQueueCommit: PTH_PORTAL_REF is the queue commit" "$NPM_ENV_LOG" "PORTAL_REF=$QSHA|"
+logs "portalModeBuildsFromQueueCommit: PTH_PORTAL_REF is the queue branch on origin" "$NPM_ENV_LOG" "PORTAL_REF=origin/$QREF|"
+logs "portalModeBuildsFromQueueCommit: npm test sees the same PTH_PORTAL_REF" "$NPM_ENV_LOG" "TEST PORTAL_REF=origin/$QREF|"
 PTH_PORTAL_BUILD=source portal run "portalModeSourceBuild (explicit): exits 0" 0 $POR "$Q" "$QSHA"
 logs "portalModeSourceBuild: env:up -- --portal --prod-fleet" "$NPM_LOG" "run env:up -- --portal --prod-fleet"
-logs "portalModeSourceBuild: PTH_PORTAL_REF is the queue commit" "$NPM_ENV_LOG" "PORTAL_REF=$QSHA|"
+logs "portalModeSourceBuild: PTH_PORTAL_REF is the queue branch on origin" "$NPM_ENV_LOG" "PORTAL_REF=origin/$QREF|"
+MG_HEAD_REF=$QREF PTH_PORTAL_BUILD=source portal run "portalModeSourceBuild (short MG_HEAD_REF): exits 0" 0 $POR "$Q" "$QSHA"
+logs "portalModeSourceBuild (short MG_HEAD_REF): same origin ref" "$NPM_ENV_LOG" "PORTAL_REF=origin/$QREF|"
 PTH_PORTAL_BUILD=image portal run "portalModeUsesPortalImage (portal-build image): exits 0" 0 $POR "$Q" "$QSHA"
 logs "portalModeUsesPortalImage: env:up gets --portal-image <uri>@<digest> --prod-fleet" "$NPM_LOG" "run env:up -- --portal-image registry.example/$POR@$Q --prod-fleet"
 nologs "portalModeUsesPortalImage: no --image" "$NPM_LOG" "--image "
 nologs "portalModeUsesPortalImage: no --portal source build" "$NPM_LOG" "--portal --"
 logs "portalModeUsesPortalImage: no PTH_PORTAL_REF" "$NPM_ENV_LOG" "PORTAL_REF=|"
+logs "portalModeUsesPortalImage: npm test sees no PTH_PORTAL_REF" "$NPM_ENV_LOG" "TEST PORTAL_REF=|"
 PTH_PORTAL_BUILD=bogus portal run "portalModeBadBuild: unknown portal-build exits 64" 64 $POR "$Q" "$QSHA"
 has "portalModeBadBuild: names PTH_PORTAL_BUILD" "PTH_PORTAL_BUILD"
 PTH_PORTAL_BUILD=source run "portalBuildWithoutPortalMode: exits 64" 64 $SVC "$Q" "$QSHA"

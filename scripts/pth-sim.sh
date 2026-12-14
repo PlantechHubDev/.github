@@ -21,8 +21,10 @@
 # portal's repo and ECR name, which need not end in -service, and there is no <short> name, so the
 # prod ECS service MUST come from PTH_ECS_SERVICE (else exit 64). PTH_PORTAL_BUILD (pth-sim.yml's
 # portal-build input) picks how the stack gets the portal:
-#   source (default) env:up -- --portal --prod-fleet with PTH_PORTAL_REF=<queue-sha>: platform-tests
-#                    builds the portal from the queue commit for the stack. The default because a
+#   source (default) env:up -- --portal --prod-fleet with PTH_PORTAL_REF=origin/<queue branch>
+#                    (origin/gh-readonly-queue/<base>/pr-<n>-<sha>, from MG_HEAD_REF; platform-tests
+#                    takes only origin/... refs): platform-tests builds the portal from the queue
+#                    commit for the stack. The default because a
 #                    prod-built portal image carries prod-only settings (sign-in pool ids, nginx
 #                    upstream, RUM ids) and cannot run on a pth-test stack as it is.
 #   image            env:up -- --portal-image <registry>/<service>@<digest> --prod-fleet: the queue
@@ -250,7 +252,7 @@ git -C "${PTH_PT_DIR}" fetch -q origin && { [ -e "$PT/.git" ] || git -C "${PTH_P
 : > "$state/ran"
 if [ "$portal" = 0 ]; then up_args=(--portal --prod-fleet --image "${short}=${uri}@${digest}")
 elif [ "$portal_build" = image ]; then up_args=(--portal-image "${uri}@${digest}" --prod-fleet)
-else up_args=(--portal --prod-fleet); export PTH_PORTAL_REF="$queue"; fi
+else up_args=(--portal --prod-fleet); export PTH_PORTAL_REF="origin/$qbranch"; fi
 pth_stack_phase env_up; up=1; npm run env:up -- "${up_args[@]}" && { pth_stack_phase tests; npm test -- --allow-non-master; }; rc=$?
 pth_stack_exit $rc
 ) &

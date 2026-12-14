@@ -19,7 +19,7 @@
 # Portal mode (portal-image: true): service-name is the portal's repo and ECR name (it need not end
 # in -service), ecs-service is required (the portal's name gives no {short} for the runner's
 # template), and portal-build picks how the stack gets the portal: source (the default) runs
-# env:up --portal --prod-fleet with PTH_PORTAL_REF=<queue commit>, so platform-tests builds the
+# env:up --portal --prod-fleet with PTH_PORTAL_REF=origin/<queue branch> (the merge_group head_ref), so platform-tests builds the
 # portal from the queue commit (a prod-built portal image carries prod-only settings and cannot run
 # on a stack as it is); image runs env:up --portal-image <registry>/<service>@<digest> --prod-fleet.
 #
@@ -100,7 +100,7 @@ on:
         required: false
         default: false
       portal-build:
-        description: Portal mode only (else a usage error). source (empty means source) builds the portal from the queue commit on the stack (env:up --portal --prod-fleet, PTH_PORTAL_REF=<queue commit>); image runs the queue image by digest (env:up --portal-image <uri>@<digest> --prod-fleet).
+        description: Portal mode only (else a usage error). source (empty means source) builds the portal from the queue commit on the stack (env:up --portal --prod-fleet, PTH_PORTAL_REF=origin/<queue branch>); image runs the queue image by digest (env:up --portal-image <uri>@<digest> --prod-fleet).
         type: string
         required: false
         default: ""
