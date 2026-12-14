@@ -12,7 +12,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export AWS_LOG=$T/aws.log GH_LOG=$T/gh.log PT_LOG=$T/pt.log NPM_LOG=$T/npm.log STACK_LOG=$T/stack.log
 export PT_REF=$BIN/pt-ref PTH_STACK_LIB=$BIN/pth-stack GITHUB_STEP_SUMMARY=$T/summary.md
 unset FAKE_SSO FAKE_SSO_FROM FAKE_URI FAKE_TAGS FAKE_GH_EXIT FAKE_DEPLOYED_2 FAKE_TEST_EXIT FAKE_TEST_SLEEP FAKE_UP_EXIT FAKE_CI_EXIT FAKE_STACK_BUSY FAKE_STACK_REFUSE PT_EXIT PT_ERR
-unset PTH_STACK PTH_STACK_LOCK DEV
+unset PTH_STACK PTH_STACK_LOCK DEV PTH_PORTAL_IMAGE PTH_PORTAL_BUILD PTH_ECS_SERVICE PTH_PORTAL_REF
 
 # The runner env (set in the pth-test runner's environment; placeholders here). PTH_PT_DIR is a
 # clone of a local platform-tests "origin"; pt-ref names its commit.
@@ -266,6 +266,49 @@ logs "ecsOverrideUsed: --image short name drops -service" "$NPM_LOG" "--image ai
 for bad in 'Prod-svc' 'prod_svc' 'prod svc' 'prod/svc' 'prod;svc' '-prod-svc'; do
   PTH_ECS_SERVICE=$bad run "ecsOverrideRejectsBadName: '$bad' exits 64" 64 $SVC "$Q" "$QSHA"
   empty "ecsOverrideRejectsBadName: '$bad' no aws call" "$AWS_LOG"
+done
+
+# --- portal mode (PTH_PORTAL_IMAGE=true, from pth-sim.yml's portal-image input). The portal repo is not
+# a <short>-service name, so its prod ECS service comes from PTH_ECS_SERVICE (ecs-service input).
+# PTH_PORTAL_BUILD (portal-build input): source (default; developer decision 2026-12-14) has
+# platform-tests build the portal from the queue commit (PTH_PORTAL_REF) for the stack, because a
+# prod-built portal image carries prod-only settings; image runs env:up on the queue image by digest.
+POR=planning-portal
+portal() { FAKE_SERVICE=$POR GITHUB_REPOSITORY=PlantechHubDev/$POR PTH_ECS_SERVICE=prod-portal-svc PTH_PORTAL_IMAGE=true "$@"; }
+portal run "portalModeAcceptsNonServiceName: '$POR' exits 0" 0 $POR "$Q" "$QSHA"
+last "portalModeAcceptsNonServiceName: RESULT 0 is the last line" "RESULT 0"
+logs "portalModeAcceptsNonServiceName: ecs-service names the prod service" "$AWS_LOG" "ecs list-tasks --cluster cluster-a --service-name prod-portal-svc --desired-status RUNNING"
+logs "portalModeAcceptsNonServiceName: queue digest checked in the portal's repo" "$AWS_LOG" "ecr describe-images --repository-name $POR --image-ids imageDigest=$Q"
+logs "portalModeAcceptsNonServiceName: pt-ref in release mode for the portal" "$PT_LOG" "$POR --release $DEPLOYED..$QSHA"
+portal run "portalModeBuildsFromQueueCommit (default): exits 0" 0 $POR "$Q" "$QSHA"
+logs "portalModeBuildsFromQueueCommit: env:up -- --portal --prod-fleet" "$NPM_LOG" "run env:up -- --portal --prod-fleet"
+nologs "portalModeBuildsFromQueueCommit: no --portal-image" "$NPM_LOG" "--portal-image"
+nologs "portalModeBuildsFromQueueCommit: no --image" "$NPM_LOG" "--image "
+logs "portalModeBuildsFromQueueCommit: PTH_PORTAL_REF is the queue commit" "$NPM_ENV_LOG" "PORTAL_REF=$QSHA|"
+PTH_PORTAL_BUILD=source portal run "portalModeSourceBuild (explicit): exits 0" 0 $POR "$Q" "$QSHA"
+logs "portalModeSourceBuild: env:up -- --portal --prod-fleet" "$NPM_LOG" "run env:up -- --portal --prod-fleet"
+logs "portalModeSourceBuild: PTH_PORTAL_REF is the queue commit" "$NPM_ENV_LOG" "PORTAL_REF=$QSHA|"
+PTH_PORTAL_BUILD=image portal run "portalModeUsesPortalImage (portal-build image): exits 0" 0 $POR "$Q" "$QSHA"
+logs "portalModeUsesPortalImage: env:up gets --portal-image <uri>@<digest> --prod-fleet" "$NPM_LOG" "run env:up -- --portal-image registry.example/$POR@$Q --prod-fleet"
+nologs "portalModeUsesPortalImage: no --image" "$NPM_LOG" "--image "
+nologs "portalModeUsesPortalImage: no --portal source build" "$NPM_LOG" "--portal --"
+logs "portalModeUsesPortalImage: no PTH_PORTAL_REF" "$NPM_ENV_LOG" "PORTAL_REF=|"
+PTH_PORTAL_BUILD=bogus portal run "portalModeBadBuild: unknown portal-build exits 64" 64 $POR "$Q" "$QSHA"
+has "portalModeBadBuild: names PTH_PORTAL_BUILD" "PTH_PORTAL_BUILD"
+PTH_PORTAL_BUILD=source run "portalBuildWithoutPortalMode: exits 64" 64 $SVC "$Q" "$QSHA"
+has "portalBuildWithoutPortalMode: says portal-build needs portal-image" "PTH_PORTAL_IMAGE"
+FAKE_SERVICE=$POR GITHUB_REPOSITORY=PlantechHubDev/$POR PTH_PORTAL_IMAGE=true run "portalModeNeedsEcsService: no PTH_ECS_SERVICE exits 64" 64 $POR "$Q" "$QSHA"
+has "portalModeNeedsEcsService: names PTH_ECS_SERVICE" "PTH_ECS_SERVICE"
+empty "portalModeNeedsEcsService: no aws call" "$AWS_LOG"
+portal run "portalModeStillChecksName: bad name exits 64" 64 "Planning_Portal" "$Q" "$QSHA"
+PTH_PORTAL_IMAGE=yes run "portalModeBadFlag: PTH_PORTAL_IMAGE not true/false exits 64" 64 $SVC "$Q" "$QSHA"
+has "portalModeBadFlag: names PTH_PORTAL_IMAGE" "PTH_PORTAL_IMAGE"
+for off in false ""; do
+  PTH_PORTAL_IMAGE=$off run "portalModeOffUnchanged ('$off'): exits 0" 0 $SVC "$Q" "$QSHA"
+  logs "portalModeOffUnchanged ('$off'): env:up as before" "$NPM_LOG" "run env:up -- --portal --prod-fleet --image example=registry.example/$SVC@$Q"
+  nologs "portalModeOffUnchanged ('$off'): no --portal-image" "$NPM_LOG" "--portal-image"
+  logs "portalModeOffUnchanged ('$off'): no PTH_PORTAL_REF" "$NPM_ENV_LOG" "PORTAL_REF=|"
+  PTH_PORTAL_IMAGE=$off run "portalModeOffUnchanged ('$off'): non-service name still exits 64" 64 "$POR" "$Q" "$QSHA"
 done
 
 exit $status
