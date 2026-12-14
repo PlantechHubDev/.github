@@ -52,20 +52,20 @@ FAKE_ALARM=prod-example-error-alarm run "an alarm in ALARM fails" 1
 has "alarm: named" "FAIL alarms: in ALARM: prod-example-error-alarm"
 # --- the optional second alarm prefix (alarm-prefix-2, e.g. the portal's RUM alarms)
 alarm_calls() { local n; n=$(grep -c "^cloudwatch describe-alarms" "$AWS_LOG"); if [ "$n" = "$2" ]; then pass "$1"; else fail "$1" "$n describe-alarms calls, want $2"; fi; }
-FAKE_ALARM=prod-portal-web-js-errors run "secondAlarmPrefixChecked: an alarm in ALARM under the second prefix fails" 1 prod-portal-web
-has "secondAlarmPrefixChecked: named" "FAIL alarms: in ALARM: prod-portal-web-js-errors"
+FAKE_ALARM=prod-web-example-js-errors run "secondAlarmPrefixChecked: an alarm in ALARM under the second prefix fails" 1 prod-web-example
+has "secondAlarmPrefixChecked: named" "FAIL alarms: in ALARM: prod-web-example-js-errors"
 has "secondAlarmPrefixChecked: first prefix still passes" "PASS alarms (none of the 1 alarms prod-example* in ALARM)"
-if grep -q -- "--alarm-name-prefix prod-portal-web " "$AWS_LOG"; then pass "secondAlarmPrefixChecked: read by its prefix"; else fail "secondAlarmPrefixChecked: read by its prefix" "$(cat "$AWS_LOG")"; fi
-run "secondAlarmPrefixChecked: both OK passes" 0 prod-portal-web
-has "secondAlarmPrefixChecked: second prefix PASS" "PASS alarms (none of the 1 alarms prod-portal-web* in ALARM)"
+if grep -q -- "--alarm-name-prefix prod-web-example " "$AWS_LOG"; then pass "secondAlarmPrefixChecked: read by its prefix"; else fail "secondAlarmPrefixChecked: read by its prefix" "$(cat "$AWS_LOG")"; fi
+run "secondAlarmPrefixChecked: both OK passes" 0 prod-web-example
+has "secondAlarmPrefixChecked: second prefix PASS" "PASS alarms (none of the 1 alarms prod-web-example* in ALARM)"
 alarm_calls "secondAlarmPrefixChecked: two alarm reads" 2
 run "secondAlarmPrefixChecked: no alarm under the second prefix exits 2" 2 prod-nothing-here
 has "secondAlarmPrefixChecked: says which prefix names nothing" "no alarm named prod-nothing-here*"
 run "secondAlarmPrefixChecked: a space in the second prefix is a usage error" 64 "prod portal"
-FAKE_ALARM=prod-portal-web-js-errors run "secondAlarmPrefixUnsetUnchanged: no 7th argument ignores the portal alarm" 0
+FAKE_ALARM=prod-web-example-js-errors run "secondAlarmPrefixUnsetUnchanged: no 7th argument ignores the portal alarm" 0
 alarm_calls "secondAlarmPrefixUnsetUnchanged: one alarm read" 1
-FAKE_ALARM=prod-portal-web-js-errors run "secondAlarmPrefixUnsetUnchanged: an empty 7th argument is unset" 0 ""
+FAKE_ALARM=prod-web-example-js-errors run "secondAlarmPrefixUnsetUnchanged: an empty 7th argument is unset" 0 ""
 alarm_calls "secondAlarmPrefixUnsetUnchanged: empty, one alarm read" 1
-FAKE_ALARM=prod-example-error-alarm run "secondAlarmPrefixChecked: first prefix in ALARM still fails with a second prefix" 1 prod-portal-web
+FAKE_ALARM=prod-example-error-alarm run "secondAlarmPrefixChecked: first prefix in ALARM still fails with a second prefix" 1 prod-web-example
 has "secondAlarmPrefixChecked: first prefix named" "FAIL alarms: in ALARM: prod-example-error-alarm"
 exit $status

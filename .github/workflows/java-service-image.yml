@@ -38,6 +38,9 @@
 # check and the artifact build the first platform locally with the same Dockerfile and build args
 # (the same builder, so the push reuses its cache) before any AWS credentials exist; the push
 # itself is the same build-push step as before, so the push role's trust needs no change.
+# The forbidden-file check covers the first platform in platforms only. The artifact is uploaded
+# only by the run that builds the image (build is skipped when sha-<7> already exists), so a
+# release must take it from the queue run that built that image.
 #
 # Jobs: check (OIDC, looks for an existing image), build (Gradle with no AWS credentials, then OIDC and
 # push; skipped when check found the image), result (picks the digest; fails if there is none).

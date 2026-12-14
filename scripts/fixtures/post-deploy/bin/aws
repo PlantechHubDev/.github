@@ -3,7 +3,7 @@
 # describe-services answers rollout states in turn from FAKE_ROLLOUT_SEQ (comma-separated, default
 # COMPLETED; the last one repeats), counting calls in $FAKE_STATE. FAKE_DIGEST is what the tasks run
 # (default $WANT_DIGEST); FAKE_ERRORS the number of ERROR events; FAKE_ALARM an alarm name in ALARM
-# (describe-alarms answers prod-example-error-alarm and prod-portal-web-js-errors, OK unless named
+# (describe-alarms answers prod-example-error-alarm and prod-web-example-js-errors, OK unless named
 # by FAKE_ALARM, filtered by --alarm-name-prefix);
 # FAKE_CHILD a child manifest digest of WANT_DIGEST (ecr batch-get-image answers an index with it).
 echo "$*" >> "${AWS_LOG:-/dev/null}"
@@ -28,7 +28,7 @@ case "$1 $2" in
     pfx=""; prev=""; for a in "$@"; do [ "$prev" != --alarm-name-prefix ] || pfx=$a; prev=$a; done
     jq -nc --arg p "$pfx" --arg a "${FAKE_ALARM:-}" '{MetricAlarms: ([
         {AlarmName: "prod-example-error-alarm", StateValue: "OK"},
-        {AlarmName: "prod-portal-web-js-errors", StateValue: "OK"}]
+        {AlarmName: "prod-web-example-js-errors", StateValue: "OK"}]
       | map(if .AlarmName == $a then .StateValue = "ALARM" else . end)
       | . + (if $a != "" and (map(.AlarmName) | index($a) | not) then [{AlarmName: $a, StateValue: "ALARM"}] else [] end)
       | map(select(.AlarmName | startswith($p))))}' ;;
