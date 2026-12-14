@@ -4,9 +4,10 @@ name: pact-results
 # calling service and publishes the per-interaction results as ghcr.io/plantechhubdev/pact-results-<provider>:default,
 # which the consumers' pull request gates read. Every run verifies the default contracts and the pr-<n> contracts of
 # the last 14 days, so a consumer PR's interactions get results before it merges and republishing :default never drops
-# them. All of them verify in one Gradle run per test class (scripts/pact/verify.sh, issue 60). The caller owns `on:`
-# (push to its trunks, a daily schedule, workflow_dispatch); the job runs only on the default branch (a schedule run
-# always does).
+# them. All of them verify in one Gradle run per test class (scripts/pact/verify.sh, issue 60); state an interaction
+# leaks into the shared JVM or database can make a later source fail falsely (a false red), never pass falsely. The
+# caller owns `on:` (push to its trunks, a daily schedule, workflow_dispatch); the job runs only on the default branch
+# (a schedule run always does).
 #
 # Caller:
 #   permissions:

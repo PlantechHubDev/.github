@@ -10,12 +10,18 @@
 # context and one database container verify every source (the providers' ConsumerPactsLoader walks the whole tree), and
 # the pending test likewise once. The combined pact-jvm reports, in <reports-dir>/../pact-all/{active,pending}/, are split
 # per source by each entry's consumer.source.file (pact-jvm records the pact file it verified). The run's summary.txt
-# must count, per consumer, at least the active pacts fetched for this provider across all sources; then each source
-# gets its own summary lines (`::notice::verified <k> active pacts from <consumer> under <pacts-root>/<source>`).
+# must count, per consumer, at least the active pacts fetched for this provider across all sources. Each source then
+# gets its own summary lines (`::notice::verified <k> active pacts from <consumer> under <pacts-root>/<source>`), where
+# <k> is measured from the split report: the distinct pact files of that source and consumer the report has entries
+# for, plus fetched pacts with no interactions (nothing to verify, so no entry). A notice line says so.
 #
-# Fallback: when that summary is missing or short (an active pact the loader cannot read anywhere in the tree fails the
-# whole run before any report, or a provider whose loader does not walk subfolders), it prints a ::warning:: and verifies
-# each source in its own Gradle run, as before issue 60: one bad pr-<n> contract then cannot fail the default ones.
+# Fallback: it prints a ::warning:: and verifies each source in its own Gradle run, as before issue 60, when
+# - that summary is missing or short (an active pact the loader cannot read anywhere in the tree fails the whole run
+#   before any report, or a provider whose loader does not walk subfolders), or
+# - the run reported entries, but some source and consumer has fewer reported pact files than were fetched (pact-jvm
+#   attributed entries to another source's file). With no entry at all (the Spring context failed) it does not fall
+#   back: every source would fail the same way, one slow run at a time; every interaction is recorded failed instead.
+# One bad pr-<n> contract then cannot fail the default ones.
 #
 # Exit 1 when the default contracts do not verify: show-summary.sh fails for `default`, or (one run) an active default
 # interaction is not passed in results.sh's reading, or the run failed with no failed interaction anywhere (a build
@@ -43,14 +49,15 @@ if [ ${#sources[@]} -eq 0 ]; then
   exit 0
 fi
 
-# fetched_active: one "<source>\t<consumer>" line per fetched active pact file of this provider (any depth).
+# fetched_active: one "<source>\t<consumer>\t<interactions>" line per fetched active pact file of this provider (any
+# depth); <interactions> is the pact's interaction count.
 fetched_active() {
   local s f
   for s in "${sources[@]}"; do
     while IFS= read -r -d '' f; do
       jq -r --arg p "$provider" --arg s "$s" 'select(type == "object" and (.interactions | type) == "array"
           and .provider.name == $p and (.consumer.name | type) == "string" and (.consumer.name | endswith(".pending") | not))
-        | "\($s)\t\(.consumer.name | gsub("[\t\n\r]"; " "))"' "$f" 2>/dev/null || true
+        | "\($s)\t\(.consumer.name | gsub("[\t\n\r]"; " "))\t\(.interactions | length)"' "$f" 2>/dev/null || true
     done < <(find "$root/$s" -type f -name '*.json' -print0)
   done
 }
@@ -110,7 +117,7 @@ split() {
 }
 
 one_run() {
-  local run=0 fetched counts verified short s c k rc=0 failing src_fail res
+  local run=0 fetched counts verified short s rc=0 failing src_fail res entries attributed reported counted rfiles
   rm -rf "${reports:?}" "${all:?}"
   echo "::group::Verify the contracts of every source (${#sources[@]}) in one run"
   PACT_FOLDER="$root" PACT_REPORT_DIR="$all/active" "$gradlew" cleanTest test --tests "$TEST_FILTER" || run=$?
@@ -121,7 +128,7 @@ one_run() {
   [ -f "$all/active/summary.txt" ] || return 3
   verified=$(sed -nE 's/^::notice::verified ([0-9]{1,6}) active pacts from ([^ ]+) under (.+)$/\1\t\2\t\3/p' "$all/active/summary.txt" \
     | awk -F'\t' -v r="$root" '{ f = $3; sub(/\/+$/, "", f); if (f == r) print $1 "\t" $2 }')
-  counts=$(printf '%s\n' "$fetched" | awk -F'\t' 'NF == 2 { c[$2]++ } END { for (k in c) print c[k] "\t" k }')
+  counts=$(printf '%s\n' "$fetched" | awk -F'\t' 'NF == 3 { c[$2]++ } END { for (k in c) print c[k] "\t" k }')
   short=$(awk -F'\t' 'NR == FNR { v[$2] += $1; next } NF == 2 && (v[$2] + 0) < ($1 + 0) { print $2 }' \
     <(printf '%s\n' "$verified") <(printf '%s\n' "$counts"))
   [ -z "$short" ] || return 3
@@ -136,13 +143,33 @@ one_run() {
 
   split "$all/active" "$provider.json"
   split "$all/pending" "$provider.pending.json"
+  # Per source and consumer: pact files the split report has entries for, plus fetched pacts with no interactions.
+  entries=0
+  rfiles=("$all/active"/*.json)
+  [ ${#rfiles[@]} -eq 0 ] || entries=$(jq -s '[.[] | (.execution // [])[]] | length' "${rfiles[@]}" 2>/dev/null || echo 0)
+  attributed=""
   for s in "${sources[@]}"; do
     mkdir -p "$reports/$s"
-    printf '%s\n' "$fetched" | awk -F'\t' -v s="$s" '$1 == s { c[$2]++ } END { for (k in c) print c[k] "\t" k }' \
-      | while IFS=$'\t' read -r k c; do
+    reported=""
+    [ ! -f "$reports/$s/$provider.json" ] || reported=$(jq -r '[.execution[] | [(.consumer.name // "" | gsub("[\t\n\r]"; " ")), (.consumer.source.file // "")]]
+      | unique[] | "\(.[0])"' "$reports/$s/$provider.json")
+    counted=$( { printf '%s\n' "$reported"; printf '%s\n' "$fetched" | awk -F'\t' -v s="$s" '$1 == s && $3 == 0 { print $2 }'; } \
+      | awk 'NF { c[$0]++ } END { for (k in c) print c[k] "\t" k }')
+    {
+      echo "::notice::$s: active pact counts below are split from the one-run report (pact files it has entries for under $root/$s, plus fetched pacts with no interactions)"
+      printf '%s\n' "$counted" | while IFS=$'\t' read -r k c; do
         [ -n "$c" ] && echo "::notice::verified $k active pacts from $c under $root/$s"
-      done > "$reports/$s/summary.txt"
+      done
+    } > "$reports/$s/summary.txt"
+    short=$(awk -F'\t' 'NR == FNR { v[$2] = $1; next } NF == 2 && (v[$2] + 0) < ($1 + 0) { print $2 }' \
+      <(printf '%s\n' "$counted") \
+      <(printf '%s\n' "$fetched" | awk -F'\t' -v s="$s" '$1 == s { c[$2]++ } END { for (k in c) print c[k] "\t" k }'))
+    [ -z "$short" ] || attributed="$attributed $s"
   done
+  if [ -n "$attributed" ] && [ "$entries" -gt 0 ]; then
+    echo "::notice::reported pact files short for:$attributed"
+    return 4
+  fi
 
   # Which sources hold an active interaction that is not passed (results.sh's reading, so one missing from the
   # reports counts too)?
@@ -169,8 +196,12 @@ one_run() {
 
 rc=0
 one_run || rc=$?
-if [ "$rc" -eq 3 ]; then
-  echo "::warning::One verification run over every source did not load every fetched contract (see the run above); verifying each source in its own run instead"
+if [ "$rc" -eq 3 ] || [ "$rc" -eq 4 ]; then
+  if [ "$rc" -eq 3 ]; then
+    echo "::warning::One verification run over every source did not load every fetched contract (see the run above); verifying each source in its own run instead"
+  else
+    echo "::warning::One verification run over every source did not report every fetched contract under its own source; verifying each source in its own run instead"
+  fi
   rc=0
   per_source || rc=$?
 fi

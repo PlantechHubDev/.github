@@ -10,7 +10,9 @@
 # - appends one execution entry per interaction (consumer name and source.file) to $PACT_REPORT_DIR/<provider>.json;
 #   an interaction carrying "fakeFail": true is reported failed (the active run then exits 1; the pending run warns in
 #   pending-warnings.txt and exits 0). FAKE_GRADLE_EXIT=<n> makes the active run exit <n> anyway (a build failure after the
-#   tests, such as a report task).
+#   tests, such as a report task). FAKE_GRADLE_COLLAPSE=1 names the first file (sorted) with the same content as each
+#   entry's source.file, as if pact-jvm collapsed identical pacts; FAKE_GRADLE_NO_REPORT=1 writes the summary but no
+#   execution entry and exits 1 (the Spring context failed to start).
 # Every call is logged to $FAKE_GRADLE_LOG as `PACT_FOLDER=<dir> PACT_REPORT_DIR=<dir> <args>`.
 set -uo pipefail
 echo "PACT_FOLDER=${PACT_FOLDER:-} PACT_REPORT_DIR=${PACT_REPORT_DIR:-} $*" >> "${FAKE_GRADLE_LOG:?}"
@@ -37,7 +39,12 @@ for f in ${files[@]+"${files[@]}"}; do
   consumer=$(jq -r '.consumer.name' "$f")
   if [[ $consumer == *.pending ]]; then [ "$pending" = true ] || continue; else [ "$pending" = false ] || continue; fi
   counts=$(jq -c --arg c "$consumer" '.[$c] += 1' <<<"$counts")
-  execs=$(jq -c --slurpfile p "$f" --arg file "$f" '. + [$p[0].interactions[] as $i | {
+  named=$f
+  if [ "${FAKE_GRADLE_COLLAPSE:-}" = 1 ]; then
+    for g in "${files[@]}"; do cmp -s "$g" "$f" && { named=$g; break; }; done
+  fi
+  [ "${FAKE_GRADLE_NO_REPORT:-}" != 1 ] || continue
+  execs=$(jq -c --slurpfile p "$f" --arg file "$named" '. + [$p[0].interactions[] as $i | {
       consumer: {name: $p[0].consumer.name, source: {file: $file}}, pending: false,
       interactions: [{interaction: {description: $i.description}, verification: {result: (if $i.fakeFail then "failed" else "OK" end)}}]}]' <<<"$execs")
   while IFS= read -r d; do
@@ -59,6 +66,7 @@ if [ -s "$report" ]; then
 else
   jq -n --arg p "$provider" --argjson e "$execs" '{metaData: {reportFormat: "0.0.0"}, provider: {name: $p}, execution: $e}' > "$report"
 fi
+if [ "${FAKE_GRADLE_NO_REPORT:-}" = 1 ]; then exit 1; fi
 if [ "$pending" = false ] && [ -n "${FAKE_GRADLE_EXIT:-}" ]; then exit "$FAKE_GRADLE_EXIT"; fi
 if [ "$pending" = false ] && [ "$failed" = 1 ]; then exit 1; fi
 exit 0

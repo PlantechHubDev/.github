@@ -636,6 +636,27 @@ verify_build_failure_without_failed_interaction_fails() {
   run_verify "verify_build_failure_without_failed_interaction_fails" 1 FAKE_GRADLE_EXIT=1
   has "verify_build_failure_without_failed_interaction_fails: error" "::error::The verification run failed"
 }
+verify_collapsed_attribution_falls_back() {
+  verify_layout default pr-3 pr-9; fake_fail pr-9 "a request for a thing"
+  run_verify "verify_collapsed_attribution_falls_back" 0 FAKE_GRADLE_COLLAPSE=1
+  has "verify_collapsed_attribution_falls_back: warning" "::warning::One verification run over every source did not report every fetched contract under its own source"
+  if [ "$(gradle_calls)" = 4 ]; then pass "verify_collapsed_attribution_falls_back: one run, then one per source"; else fail "verify_collapsed_attribution_falls_back: runs" "$(cat "$T/gradle.log")"; fi
+  if jq -e '[.interactions[] | select(.source == "pr-3" and .status == "passed")] | length == 3' <<<"$res" >/dev/null && [ "$(res_stat pr-9 "a request for a thing")" = failed ] && [ "$(res_stat pr-9 "a request to delete a thing")" = passed ]; then pass "verify_collapsed_attribution_falls_back: each source its own results"; else fail "verify_collapsed_attribution_falls_back: statuses" "$res"; fi
+}
+verify_no_report_entries_no_fallback() {
+  verify_layout default pr-3
+  run_verify "verify_no_report_entries_no_fallback" 1 FAKE_GRADLE_NO_REPORT=1
+  if [ "$(gradle_calls)" = 1 ]; then pass "verify_no_report_entries_no_fallback: no per-source reruns"; else fail "verify_no_report_entries_no_fallback: runs" "$(cat "$T/gradle.log")"; fi
+  if jq -e '(.interactions | length) == 6 and all(.interactions[]; .status == "failed")' <<<"$res" >/dev/null; then pass "verify_no_report_entries_no_fallback: all failed"; else fail "verify_no_report_entries_no_fallback: statuses" "$res"; fi
+}
+verify_summary_counts_reported_pacts() {
+  verify_layout default pr-3
+  jq '.interactions = []' "$FIX/results/consumer-a-provider-b.json" > "$T/vp/pr-3/pacts-consumer-a/empty.json"
+  run_verify "verify_summary_counts_reported_pacts" 0
+  if [ "$(gradle_calls)" = 1 ]; then pass "verify_summary_counts_reported_pacts: no fallback for a pact with no interactions"; else fail "verify_summary_counts_reported_pacts: runs" "$(cat "$T/gradle.log")"; fi
+  logs "verify_summary_counts_reported_pacts: measured line" "$T/vb/pact-results/pr-3/summary.txt" "::notice::verified 2 active pacts from consumer-a under $T/vp/pr-3"
+  logs "verify_summary_counts_reported_pacts: says where the count comes from" "$T/vb/pact-results/pr-3/summary.txt" "split from the one-run report"
+}
 verify_nothing_fetched_runs_nothing() {
   verify_layout
   run_verify "verify_nothing_fetched_runs_nothing" 0
@@ -725,6 +746,9 @@ verify_pending_one_run_split_per_source
 verify_falls_back_when_tree_fails_to_load
 verify_fallback_gives_same_results
 verify_build_failure_without_failed_interaction_fails
+verify_collapsed_attribution_falls_back
+verify_no_report_entries_no_fallback
+verify_summary_counts_reported_pacts
 verify_nothing_fetched_runs_nothing
 verify_rejects_bad_provider
 exit $status
