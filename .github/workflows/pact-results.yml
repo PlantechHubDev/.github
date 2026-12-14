@@ -4,8 +4,10 @@ name: pact-results
 # calling service and publishes the per-interaction results as ghcr.io/plantechhubdev/pact-results-<provider>:default,
 # which the consumers' pull request gates read. Every run verifies the default contracts and the pr-<n> contracts of
 # the last 14 days, so a consumer PR's interactions get results before it merges and republishing :default never drops
-# them. The caller owns `on:` (push to its trunks, a daily schedule, workflow_dispatch); the job runs only on the
-# default branch (a schedule run always does).
+# them. All of them verify in one Gradle run per test class (scripts/pact/verify.sh, issue 60); state an interaction
+# leaks into the shared JVM or database can make a later source fail falsely (a false red), never pass falsely. The
+# caller owns `on:` (push to its trunks, a daily schedule, workflow_dispatch); the job runs only on the default branch
+# (a schedule run always does).
 #
 # Caller:
 #   permissions:
@@ -20,6 +22,7 @@ name: pact-results
 #         test-filter: '*contracts.ProviderPactVerificationTest'
 #         pending-test-filter: '*contracts.ProviderPendingPactVerificationTest'   # optional
 #         mysql-test-image: ghcr.io/plantechhubdev/pth-mysql-test:<tag>            # only if the tests use it
+#         timeout-minutes: 30                                                      # optional
 #         checks-ref: <tag>
 #       secrets:
 #         PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
@@ -47,6 +50,10 @@ on:
         description: Exact pth-mysql-test image (ghcr.io/plantechhubdev/pth-mysql-test:<tag>) the tests need, or empty for none. Pulled with the job's GITHUB_TOKEN, so the package must grant the calling repo Read.
         type: string
         default: ''
+      timeout-minutes:
+        description: Minutes before the results job is cancelled. Leave the default; raise it only for a provider whose verification still runs long (issue 60).
+        type: number
+        default: 30
       checks-ref:
         description: Tag of PlantechHubDev/.github whose scripts/pact scripts the job uses. A reusable workflow cannot read its own ref, so the caller passes the tag it calls this workflow at.
         type: string
@@ -67,7 +74,7 @@ jobs:
     # workflow github.event is the caller's event.
     if: github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
       packages: write
@@ -161,40 +168,12 @@ jobs:
           pacts="$RUNNER_TEMP/pacts"
           echo "publish=false" >> "$GITHUB_OUTPUT"
 
+          # Every source (default and each pr-<n>) in one Gradle run per test class, so one JVM, Spring context and
+          # database container verify them all; verify.sh splits the reports per source and falls back to one run per
+          # source when that run did not load every contract (issue 60). Exit 1: the default contracts do not verify.
           rc=0
-          for dir in "$pacts"/*/; do
-            source=$(basename "$dir")
-            reports="build/reports/pact-results/$source"
-            echo "::group::Verify $source contracts"
-            run=0
-            PACT_FOLDER="$dir" PACT_REPORT_DIR="$reports" \
-              ./gradlew cleanTest test --tests "$TEST_FILTER" || run=$?
-            echo "::endgroup::"
-            bash "$scripts/show-summary.sh" "$reports" "$dir" "$PROVIDER" || run=1
-            # Pending pacts (<consumer>.pending) verify in their own run and report folder, because pact-jvm names the
-            # report <provider>.json; the copy lands where results.sh reads it. A pending mismatch never fails the run.
-            # With no pending-test-filter the pending runs are skipped.
-            if [ -n "$PENDING_TEST_FILTER" ]; then
-              echo "::group::Verify $source pending contracts"
-              PACT_FOLDER="$dir" PACT_REPORT_DIR="build/reports/pact-pending/$source" \
-                ./gradlew cleanTest test --tests "$PENDING_TEST_FILTER" \
-                || echo "::notice::the pending verification run for $source failed; its interactions are recorded as failed"
-              echo "::endgroup::"
-              # Gradle hides test output; surface the pending warnings as annotations (not via show-summary.sh, whose
-              # active-pact count check does not apply to pending pacts).
-              grep -h '^::warning::' "build/reports/pact-pending/$source/pending-warnings.txt" 2>/dev/null || true
-              pending_report="build/reports/pact-pending/$source/$PROVIDER.json"
-              [ ! -f "$pending_report" ] || cp "$pending_report" "$reports/$PROVIDER.pending.json"
-            fi
-            if [ "$run" -ne 0 ]; then
-              if [ "$source" = default ]; then
-                echo "::error::The default contracts do not verify"
-                rc=1
-              else
-                echo "::notice::$source contracts do not verify (recorded as failed in the results; this does not fail the run)"
-              fi
-            fi
-          done
+          bash "$scripts/verify.sh" "$PROVIDER" "$pacts" build/reports/pact-results || rc=$?
+          [ "$rc" -le 1 ] || exit "$rc"
 
           out="$RUNNER_TEMP/pact-results-out"
           mkdir -p "$out"

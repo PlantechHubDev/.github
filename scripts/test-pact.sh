@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests scripts/pact/{default-branch,oci-push,oci-pull,results}.sh with stub `oras` and `gh`
+# Tests scripts/pact/{default-branch,oci-push,oci-pull,results,verify}.sh with stub `oras`, `gh` and `fake-gradlew`
 # (scripts/fixtures/pact/bin) first on PATH, so nothing touches GHCR or GitHub.
 # Usage: bash scripts/test-pact.sh   (exit 0 when every case passes)
 set -uo pipefail
@@ -551,6 +551,124 @@ show_summary_caps_verified_digits() {
   has "show_summary_caps_verified_digits: error text" "the build may also have failed earlier"
 }
 
+# --- verify.sh (issue 60): every source verified in one Gradle run per test class, reports split per source ---
+VERIFY=$HERE/pact/verify.sh
+# verify_layout <source>...: $T/vp/<source>/pacts-consumer-a/ holding the 3-interaction pact; reports go under
+# $T/vb/pact-results. Gradle calls are logged to $T/gradle.log.
+verify_layout() {
+  reset; rm -rf "${T:?}/vp" "${T:?}/vb"; : > "$T/gradle.log"
+  local s
+  for s in "$@"; do
+    mkdir -p "$T/vp/$s/pacts-consumer-a"
+    cp "$FIX/results/consumer-a-provider-b.json" "$T/vp/$s/pacts-consumer-a/"
+  done
+}
+# fake_fail <source> <description>: make that interaction of <source>'s pact fail verification in fake-gradlew.
+fake_fail() {
+  local f=$T/vp/$1/pacts-consumer-a/consumer-a-provider-b.json
+  jq --arg d "$2" '(.interactions[] | select(.description == $d)).fakeFail = true' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+}
+# add_pending <source>: a pending copy (consumer-a.pending) of the pact in <source>, its first interaction failing.
+add_pending() {
+  jq '.consumer.name = "consumer-a.pending" | .interactions[0].fakeFail = true' "$FIX/results/consumer-a-provider-b.json" \
+    > "$T/vp/$1/pacts-consumer-a/consumer-a.pending-provider-b.json"
+}
+# run_verify <name> <want-exit> [env...]: verify.sh provider-b $T/vp $T/vb/pact-results, then results.sh over its
+# reports; verify.sh's output in $out, the results JSON in $res.
+run_verify() {
+  local name=$1 want=$2; shift 2
+  out=$(env GRADLEW=fake-gradlew FAKE_GRADLE_LOG="$T/gradle.log" TEST_FILTER='*contracts.ProviderPactVerificationTest' \
+    PENDING_TEST_FILTER= "$@" bash "$VERIFY" provider-b "$T/vp" "$T/vb/pact-results" 2>&1); code=$?
+  if [ "$code" = "$want" ]; then pass "$name"; else fail "$name" "exit $code want $want; output: $out"; fi
+  res=$(bash "$RESULTS" provider-b "$T/vp" "$T/vb/pact-results" abc1234 2>/dev/null)
+}
+# res_stat <source> <description>: that interaction's status in $res.
+res_stat() { jq -r --arg s "$1" --arg d "$2" '.interactions[] | select(.source == $s and .description == $d) | .status' <<<"$res"; }
+gradle_calls() { grep -c '' "$T/gradle.log"; }
+verify_one_run_for_all_sources() {
+  verify_layout default pr-3 pr-9
+  run_verify "verify_one_run_for_all_sources" 0
+  if [ "$(gradle_calls)" = 1 ] && grep -qF "PACT_FOLDER=$T/vp PACT_REPORT_DIR=" "$T/gradle.log"; then pass "verify_one_run_for_all_sources: one Gradle run over the whole tree"; else fail "verify_one_run_for_all_sources: runs" "$(cat "$T/gradle.log")"; fi
+  if jq -e '(.interactions | length) == 9 and all(.interactions[]; .status == "passed") and ([.interactions[].source] | unique) == ["default","pr-3","pr-9"]' <<<"$res" >/dev/null; then pass "verify_one_run_for_all_sources: every source passed"; else fail "verify_one_run_for_all_sources: results" "$res"; fi
+  logs "verify_one_run_for_all_sources: per-source summary" "$T/vb/pact-results/pr-3/summary.txt" "::notice::verified 1 active pacts from consumer-a under $T/vp/pr-3"
+  if jq -e --arg f "$T/vp/pr-3/" 'all(.execution[]; .consumer.source.file | startswith($f))' "$T/vb/pact-results/pr-3/provider-b.json" >/dev/null; then pass "verify_one_run_for_all_sources: pr-3 report holds only pr-3"; else fail "verify_one_run_for_all_sources: split" "$(cat "$T/vb/pact-results/pr-3/provider-b.json")"; fi
+}
+verify_pr_failure_not_fatal() {
+  verify_layout default pr-3; fake_fail pr-3 "a request to delete a thing"
+  run_verify "verify_pr_failure_not_fatal" 0
+  has "verify_pr_failure_not_fatal: notice" "::notice::pr-3 contracts do not verify"
+  if [ "$(res_stat pr-3 "a request to delete a thing")" = failed ] && [ "$(res_stat pr-3 "a request for a thing")" = passed ] && [ "$(res_stat default "a request to delete a thing")" = passed ]; then pass "verify_pr_failure_not_fatal: statuses"; else fail "verify_pr_failure_not_fatal: statuses" "$res"; fi
+}
+verify_default_failure_fails() {
+  verify_layout default pr-3; fake_fail default "a request for a thing"
+  run_verify "verify_default_failure_fails" 1
+  has "verify_default_failure_fails: error" "::error::The default contracts do not verify"
+  if [ "$(res_stat default "a request for a thing")" = failed ] && [ "$(res_stat pr-3 "a request for a thing")" = passed ]; then pass "verify_default_failure_fails: statuses"; else fail "verify_default_failure_fails: statuses" "$res"; fi
+}
+verify_pending_one_run_split_per_source() {
+  verify_layout default pr-3 pr-9; add_pending pr-9
+  run_verify "verify_pending_one_run_split_per_source" 0 PENDING_TEST_FILTER='*contracts.ProviderPendingPactVerificationTest'
+  if [ "$(gradle_calls)" = 2 ]; then pass "verify_pending_one_run_split_per_source: two Gradle runs"; else fail "verify_pending_one_run_split_per_source: runs" "$(cat "$T/gradle.log")"; fi
+  exists "verify_pending_one_run_split_per_source: pr-9 pending report" "$T/vb/pact-results/pr-9/provider-b.pending.json"
+  if [ ! -e "$T/vb/pact-results/pr-3/provider-b.pending.json" ]; then pass "verify_pending_one_run_split_per_source: no pending report for pr-3"; else fail "verify_pending_one_run_split_per_source" "pr-3 has a pending report"; fi
+  has "verify_pending_one_run_split_per_source: warning shown" "::warning::pending pact consumer-a.pending interaction 'a request for a thing' does not verify yet"
+  if [ "$(jq -r '.interactions[] | select(.consumer == "consumer-a.pending" and .description == "a request for a thing") | .status' <<<"$res")" = failed ] && [ "$(res_stat default "a request for a thing")" = passed ]; then pass "verify_pending_one_run_split_per_source: pending recorded failed"; else fail "verify_pending_one_run_split_per_source: statuses" "$res"; fi
+}
+verify_falls_back_when_tree_fails_to_load() {
+  verify_layout default pr-3 pr-9; echo '{broken' > "$T/vp/pr-9/pacts-consumer-a/broken.json"
+  run_verify "verify_falls_back_when_tree_fails_to_load" 0
+  has "verify_falls_back_when_tree_fails_to_load: warning" "::warning::One verification run over every source did not load every fetched contract"
+  if [ "$(gradle_calls)" = 4 ]; then pass "verify_falls_back_when_tree_fails_to_load: one run, then one per source"; else fail "verify_falls_back_when_tree_fails_to_load: runs" "$(cat "$T/gradle.log")"; fi
+  if [ "$(res_stat default "a request for a thing")" = passed ] && [ "$(res_stat pr-3 "a request for a thing")" = passed ] && [ "$(res_stat pr-9 "a request for a thing")" = failed ]; then pass "verify_falls_back_when_tree_fails_to_load: only pr-9 failed"; else fail "verify_falls_back_when_tree_fails_to_load: statuses" "$res"; fi
+}
+verify_fallback_gives_same_results() {
+  verify_layout default pr-3 pr-12; fake_fail pr-3 "a request to create a thing"; add_pending pr-12
+  run_verify "verify_fallback_gives_same_results: one run" 0 PENDING_TEST_FILTER='*Pending*'
+  one=$(jq -S '.interactions | sort_by(.source, .consumer, .description)' <<<"$res")
+  : > "$T/gradle.log"
+  run_verify "verify_fallback_gives_same_results: per source" 0 PENDING_TEST_FILTER='*Pending*' FAKE_GRADLE_SHORT=1
+  per=$(jq -S '.interactions | sort_by(.source, .consumer, .description)' <<<"$res")
+  if [ "$(gradle_calls)" = 7 ]; then pass "verify_fallback_gives_same_results: short summary falls back"; else fail "verify_fallback_gives_same_results: runs" "$(cat "$T/gradle.log")"; fi
+  if [ "$one" = "$per" ] && [ "$(jq length <<<"$one")" = 12 ]; then pass "verify_fallback_gives_same_results: identical results"; else fail "verify_fallback_gives_same_results: differ" "$one -- $per"; fi
+}
+verify_build_failure_without_failed_interaction_fails() {
+  verify_layout default pr-3
+  run_verify "verify_build_failure_without_failed_interaction_fails" 1 FAKE_GRADLE_EXIT=1
+  has "verify_build_failure_without_failed_interaction_fails: error" "::error::The verification run failed"
+}
+verify_collapsed_attribution_falls_back() {
+  verify_layout default pr-3 pr-9; fake_fail pr-9 "a request for a thing"
+  run_verify "verify_collapsed_attribution_falls_back" 0 FAKE_GRADLE_COLLAPSE=1
+  has "verify_collapsed_attribution_falls_back: warning" "::warning::One verification run over every source did not report every fetched contract under its own source"
+  if [ "$(gradle_calls)" = 4 ]; then pass "verify_collapsed_attribution_falls_back: one run, then one per source"; else fail "verify_collapsed_attribution_falls_back: runs" "$(cat "$T/gradle.log")"; fi
+  if jq -e '[.interactions[] | select(.source == "pr-3" and .status == "passed")] | length == 3' <<<"$res" >/dev/null && [ "$(res_stat pr-9 "a request for a thing")" = failed ] && [ "$(res_stat pr-9 "a request to delete a thing")" = passed ]; then pass "verify_collapsed_attribution_falls_back: each source its own results"; else fail "verify_collapsed_attribution_falls_back: statuses" "$res"; fi
+}
+verify_no_report_entries_no_fallback() {
+  verify_layout default pr-3
+  run_verify "verify_no_report_entries_no_fallback" 1 FAKE_GRADLE_NO_REPORT=1
+  if [ "$(gradle_calls)" = 1 ]; then pass "verify_no_report_entries_no_fallback: no per-source reruns"; else fail "verify_no_report_entries_no_fallback: runs" "$(cat "$T/gradle.log")"; fi
+  if jq -e '(.interactions | length) == 6 and all(.interactions[]; .status == "failed")' <<<"$res" >/dev/null; then pass "verify_no_report_entries_no_fallback: all failed"; else fail "verify_no_report_entries_no_fallback: statuses" "$res"; fi
+}
+verify_summary_counts_reported_pacts() {
+  verify_layout default pr-3
+  jq '.interactions = []' "$FIX/results/consumer-a-provider-b.json" > "$T/vp/pr-3/pacts-consumer-a/empty.json"
+  run_verify "verify_summary_counts_reported_pacts" 0
+  if [ "$(gradle_calls)" = 1 ]; then pass "verify_summary_counts_reported_pacts: no fallback for a pact with no interactions"; else fail "verify_summary_counts_reported_pacts: runs" "$(cat "$T/gradle.log")"; fi
+  logs "verify_summary_counts_reported_pacts: measured line" "$T/vb/pact-results/pr-3/summary.txt" "::notice::verified 2 active pacts from consumer-a under $T/vp/pr-3"
+  logs "verify_summary_counts_reported_pacts: says where the count comes from" "$T/vb/pact-results/pr-3/summary.txt" "split from the one-run report"
+}
+verify_nothing_fetched_runs_nothing() {
+  verify_layout
+  run_verify "verify_nothing_fetched_runs_nothing" 0
+  if [ "$(gradle_calls)" = 0 ]; then pass "verify_nothing_fetched_runs_nothing: no Gradle run"; else fail "verify_nothing_fetched_runs_nothing" "$(cat "$T/gradle.log")"; fi
+}
+verify_rejects_bad_provider() {
+  verify_layout default
+  run_verify "verify_rejects_bad_provider: missing TEST_FILTER" 2 TEST_FILTER=
+  out=$(bash "$VERIFY" 'bad;x' "$T/vp" "$T/vb/pact-results" 2>&1); code=$?
+  if [ "$code" = 2 ]; then pass "verify_rejects_bad_provider"; else fail "verify_rejects_bad_provider" "exit $code: $out"; fi
+}
+
 default_branch_uses_event
 default_branch_falls_back_to_api
 default_branch_errors_when_unknown
@@ -621,4 +739,16 @@ show_summary_package_without_provider_warns
 show_summary_large_n_compares_numerically
 show_summary_odd_file_names
 show_summary_rejects_bad_provider
+verify_one_run_for_all_sources
+verify_pr_failure_not_fatal
+verify_default_failure_fails
+verify_pending_one_run_split_per_source
+verify_falls_back_when_tree_fails_to_load
+verify_fallback_gives_same_results
+verify_build_failure_without_failed_interaction_fails
+verify_collapsed_attribution_falls_back
+verify_no_report_entries_no_fallback
+verify_summary_counts_reported_pacts
+verify_nothing_fetched_runs_nothing
+verify_rejects_bad_provider
 exit $status

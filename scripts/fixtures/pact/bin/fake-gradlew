@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Stand-in for a provider's `./gradlew cleanTest test --tests <filter>` in scripts/test-pact.sh. It behaves like the
+# providers' ConsumerPactsLoader plus pact-jvm's JSON reporter:
+# - walks $PACT_FOLDER for *.json; a file that is not valid JSON fails the run with no summary and no report (the
+#   loader throws on an active pact it cannot load);
+# - keeps the pacts whose provider is $FAKE_PROVIDER (default provider-b); a filter containing "Pending" picks the
+#   consumers named <x>.pending, any other filter the rest;
+# - an active run writes $PACT_REPORT_DIR/summary.txt (`::notice::verified <n> active pacts from <consumer> under
+#   $PACT_FOLDER`); with FAKE_GRADLE_SHORT=1 and a `default` folder directly under $PACT_FOLDER it counts one pact too few;
+# - appends one execution entry per interaction (consumer name and source.file) to $PACT_REPORT_DIR/<provider>.json;
+#   an interaction carrying "fakeFail": true is reported failed (the active run then exits 1; the pending run warns in
+#   pending-warnings.txt and exits 0). FAKE_GRADLE_EXIT=<n> makes the active run exit <n> anyway (a build failure after the
+#   tests, such as a report task). FAKE_GRADLE_COLLAPSE=1 names the first file (sorted) with the same content as each
+#   entry's source.file, as if pact-jvm collapsed identical pacts; FAKE_GRADLE_NO_REPORT=1 writes the summary but no
+#   execution entry and exits 1 (the Spring context failed to start).
+# Every call is logged to $FAKE_GRADLE_LOG as `PACT_FOLDER=<dir> PACT_REPORT_DIR=<dir> <args>`.
+set -uo pipefail
+echo "PACT_FOLDER=${PACT_FOLDER:-} PACT_REPORT_DIR=${PACT_REPORT_DIR:-} $*" >> "${FAKE_GRADLE_LOG:?}"
+provider=${FAKE_PROVIDER:-provider-b}
+filter=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = --tests ]; then filter=$2; shift; fi
+  shift
+done
+pending=false
+[[ $filter == *Pending* ]] && pending=true
+folder=${PACT_FOLDER:?} reports=${PACT_REPORT_DIR:?}
+mkdir -p "$reports"
+files=()
+if [ -d "$folder" ]; then
+  while IFS= read -r f; do files+=("$f"); done < <(find "$folder" -type f -name '*.json' | sort)
+fi
+for f in ${files[@]+"${files[@]}"}; do
+  jq -e . "$f" >/dev/null 2>&1 || { echo "cannot load $f" >&2; exit 1; }
+done
+execs='[]' counts='{}' failed=0 warnings=""
+for f in ${files[@]+"${files[@]}"}; do
+  jq -e --arg p "$provider" 'type == "object" and (.interactions | type) == "array" and .provider.name == $p' "$f" >/dev/null || continue
+  consumer=$(jq -r '.consumer.name' "$f")
+  if [[ $consumer == *.pending ]]; then [ "$pending" = true ] || continue; else [ "$pending" = false ] || continue; fi
+  counts=$(jq -c --arg c "$consumer" '.[$c] += 1' <<<"$counts")
+  named=$f
+  if [ "${FAKE_GRADLE_COLLAPSE:-}" = 1 ]; then
+    for g in "${files[@]}"; do cmp -s "$g" "$f" && { named=$g; break; }; done
+  fi
+  [ "${FAKE_GRADLE_NO_REPORT:-}" != 1 ] || continue
+  execs=$(jq -c --slurpfile p "$f" --arg file "$named" '. + [$p[0].interactions[] as $i | {
+      consumer: {name: $p[0].consumer.name, source: {file: $file}}, pending: false,
+      interactions: [{interaction: {description: $i.description}, verification: {result: (if $i.fakeFail then "failed" else "OK" end)}}]}]' <<<"$execs")
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    failed=1
+    warnings="$warnings::warning::pending pact $consumer interaction '$d' does not verify yet"$'\n'
+  done < <(jq -r '.interactions[] | select(.fakeFail) | .description' "$f")
+done
+if [ "$pending" = false ]; then
+  if [ "${FAKE_GRADLE_SHORT:-}" = 1 ] && [ -d "$folder/default" ]; then counts=$(jq -c 'map_values(. - 1)' <<<"$counts"); fi
+  jq -r --arg f "$folder" 'if length == 0 then "::notice::verified 0 active consumer pacts under \($f)"
+    else to_entries[] | "::notice::verified \(.value) active pacts from \(.key) under \($f)" end' <<<"$counts" > "$reports/summary.txt"
+else
+  printf '%s' "$warnings" > "$reports/pending-warnings.txt"
+fi
+report="$reports/$provider.json"
+if [ -s "$report" ]; then
+  jq --argjson e "$execs" '.execution += $e' "$report" > "$report.tmp" && mv "$report.tmp" "$report"
+else
+  jq -n --arg p "$provider" --argjson e "$execs" '{metaData: {reportFormat: "0.0.0"}, provider: {name: $p}, execution: $e}' > "$report"
+fi
+if [ "${FAKE_GRADLE_NO_REPORT:-}" = 1 ]; then exit 1; fi
+if [ "$pending" = false ] && [ -n "${FAKE_GRADLE_EXIT:-}" ]; then exit "$FAKE_GRADLE_EXIT"; fi
+if [ "$pending" = false ] && [ "$failed" = 1 ]; then exit 1; fi
+exit 0
