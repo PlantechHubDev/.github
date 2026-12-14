@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# post-deploy-checks.sh <cluster> <service> <sha256:digest> <since-iso> <log-group> <alarm-prefix>
+# post-deploy-checks.sh <cluster> <service> <sha256:digest> <since-iso> <log-group> <alarm-prefix> [<alarm-prefix-2>]
 #
 # Read-only checks that a deployment of an ECS service is healthy (pth-context platform-ops
 # decision 0124). Self-contained, so any deploy workflow can call it: java-service-release.yml
@@ -9,6 +9,8 @@
 #   <since-iso>          when the deployment started, UTC, YYYY-MM-DDTHH:MM:SSZ
 #   <log-group>          the service's CloudWatch log group
 #   <alarm-prefix>       the name prefix of the service's CloudWatch alarms
+#   <alarm-prefix-2>     optional: a second alarm name prefix (e.g. the portal's RUM alarms),
+#                        checked the same way; empty or absent checks only <alarm-prefix>
 #
 # The service's containers are those of the running tasks' task definition that log to
 # <log-group> with the awslogs driver; each MUST set awslogs-stream-prefix, or the script exits 2
@@ -33,7 +35,7 @@
 #               awslogs convention
 #               <awslogs-stream-prefix>/<container name>/<task id>, 100 streams per call
 #   alarms      at least one CloudWatch alarm's name starts with <alarm-prefix> (else exit 2), and
-#               none of them is in state ALARM
+#               none of them is in state ALARM; the same again for <alarm-prefix-2> when it is set
 #
 # AWS: read-only (ecs describe-services, list-tasks, describe-tasks, describe-task-definition;
 # ecr batch-get-image; logs filter-log-events; cloudwatch describe-alarms) with the caller's
@@ -45,11 +47,11 @@
 set -uo pipefail
 usage() {
   echo "post-deploy-checks: $1" >&2
-  echo "usage: post-deploy-checks.sh <cluster> <service> <sha256:digest> <since-iso> <log-group> <alarm-prefix>" >&2
+  echo "usage: post-deploy-checks.sh <cluster> <service> <sha256:digest> <since-iso> <log-group> <alarm-prefix> [<alarm-prefix-2>]" >&2
   exit 64
 }
-[ $# -eq 6 ] || usage "expected 6 arguments, got $#"
-cluster=$1 service=$2 digest=$3 since=$4 group=$5 prefix=$6
+[ $# -eq 6 ] || [ $# -eq 7 ] || usage "expected 6 or 7 arguments, got $#"
+cluster=$1 service=$2 digest=$3 since=$4 group=$5 prefix=$6 prefix2=${7-}
 NAME_RE='^[A-Za-z0-9][A-Za-z0-9_./:-]*$'
 [[ $cluster =~ $NAME_RE ]] || usage "bad cluster '$cluster'"
 [[ $service =~ $NAME_RE ]] || usage "bad service '$service'"
@@ -57,6 +59,7 @@ NAME_RE='^[A-Za-z0-9][A-Za-z0-9_./:-]*$'
 [[ $since =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || usage "since must be UTC YYYY-MM-DDTHH:MM:SSZ (got '$since')"
 [[ $group =~ ^[A-Za-z0-9_./#-]+$ ]] || usage "bad log group '$group'"
 [ -n "$prefix" ] && [[ $prefix != *[[:space:]]* ]] || usage "alarm-prefix must be non-empty, with no spaces (got '$prefix')"
+[[ $prefix2 != *[[:space:]]* ]] || usage "alarm-prefix-2 must have no spaces (got '$prefix2')"
 # GNU date (runners), else BSD date (macOS).
 secs=$(date -u -d "$since" +%s 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$since" +%s 2>/dev/null) \
   || usage "cannot read the time '$since'"
@@ -179,14 +182,19 @@ else
   else ok "logs (no ERROR line in ${#streams[@]} new task stream(s) of $group since $since)"; fi
 fi
 
-# --- alarms: the prefix must name alarms (in any state; the CLI pages through them all), and
+# --- alarms: each prefix must name alarms (in any state; the CLI pages through them all), and
 # none of them may be in ALARM.
-al=$(aws cloudwatch describe-alarms --alarm-name-prefix "$prefix" --alarm-types MetricAlarm CompositeAlarm --output json 2>"$err") \
-  || readerr "read the alarms $prefix*"
-nal=$(jq '[.MetricAlarms[]?, .CompositeAlarms[]?] | length' <<<"$al")
-[ "$nal" -gt 0 ] || unknown "no alarm named $prefix* exists, so the alarm check would pass on nothing: check alarm-prefix"
-alarming=$(jq -r '[.MetricAlarms[]?, .CompositeAlarms[]? | select(.StateValue == "ALARM") | .AlarmName] | join(", ")' <<<"$al")
-if [ -n "$alarming" ]; then bad alarms "in ALARM: $alarming"
-else ok "alarms (none of the $nal alarms $prefix* in ALARM)"; fi
+check_alarms() {
+  local p=$1 al nal alarming
+  al=$(aws cloudwatch describe-alarms --alarm-name-prefix "$p" --alarm-types MetricAlarm CompositeAlarm --output json 2>"$err") \
+    || readerr "read the alarms $p*"
+  nal=$(jq '[.MetricAlarms[]?, .CompositeAlarms[]?] | length' <<<"$al")
+  [ "$nal" -gt 0 ] || unknown "no alarm named $p* exists, so the alarm check would pass on nothing: check the alarm prefix"
+  alarming=$(jq -r '[.MetricAlarms[]?, .CompositeAlarms[]? | select(.StateValue == "ALARM") | .AlarmName] | join(", ")' <<<"$al")
+  if [ -n "$alarming" ]; then bad alarms "in ALARM: $alarming"
+  else ok "alarms (none of the $nal alarms $p* in ALARM)"; fi
+}
+check_alarms "$prefix"
+[ -z "$prefix2" ] || check_alarms "$prefix2"
 
 exit "$failed"

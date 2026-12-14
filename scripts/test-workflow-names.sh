@@ -324,7 +324,7 @@ tagcheck "pth-sim tag check: a second line is rejected" 1 $'v2.4.0\nmaster'
 
 # --- java-service-release.yml: the release deploys :master by a forced deployment, only after
 # every gate. release_check <file> exits 0 when: the workflow_call inputs are exactly the
-# consumer contract (all required strings) and it takes no secrets (no CI App); the job runs in
+# consumer contract (all required strings, plus the optional alarm-prefix-2) and it takes no secrets (no CI App); the job runs in
 # environment prod with permissions contents read, id-token write, actions read, pull-requests
 # write; and the steps call, in this order, release-is-tip.sh, queue-run-green.sh, release-image.sh (the guard reads
 # the running ECS service), ecs-deploy.sh, post-deploy-checks.sh and deploy-comment.sh, and never
@@ -339,6 +339,9 @@ base = path.rsplit("/", 1)[-1]
 raw = open(path, encoding="utf-8").read().splitlines()
 WANT = ["service-name", "role-to-assume", "checks-ref", "ci-workflow", "ecs-cluster", "ecs-service",
         "log-group", "alarm-prefix"]
+# Optional inputs (from v3.3.0): each an optional string defaulting to empty, so callers that
+# do not pass it are unchanged.
+OPTIONAL = ["alarm-prefix-2"]
 CHAIN = ["release-is-tip.sh", "queue-run-green.sh", "release-image.sh", "ecs-deploy.sh", "post-deploy-checks.sh",
          "deploy-comment.sh"]
 PERMS = {"contents": "read", "id-token": "write", "actions": "read", "pull-requests": "write"}
@@ -379,12 +382,16 @@ for l in inputs:
         blocks[m.group(1)] = m.group(2)
     elif names and ind(l) > 6:
         blocks[names[-1]] += " " + l.strip()
-if sorted(names) != sorted(WANT):
-    fail("inputs must be exactly %s (got %s)" % (", ".join(WANT), ", ".join(names)))
+if sorted(n for n in names if n not in OPTIONAL) != sorted(WANT):
+    fail("inputs must be exactly %s, optionally with %s (got %s)" % (", ".join(WANT), ", ".join(OPTIONAL), ", ".join(names)))
 for n in WANT:
     b = blocks[n]
     if not re.search(r"type:\s*string", b) or not re.search(r"required:\s*true", b):
         fail("input %s must be a required string" % n)
+for n in (o for o in OPTIONAL if o in blocks):
+    b = blocks[n]
+    if not re.search(r"type:\s*string", b) or not re.search(r"required:\s*false", b) or not re.search(r"default:\s*''", b):
+        fail("input %s must be an optional string with default ''" % n)
 if section(wc, r"^secrets:\s*$", 4) is not None:
     fail("the release takes no secrets (no CI App)")
 job = section(code, r"^release:\s*$", 2)
@@ -439,6 +446,8 @@ expect_release "release fixture: the old deploy-PR release is rejected" 1 "$FIX/
 expect_release "release fixture: retag before the green gate is rejected" 1 "$FIX/release-bad-order.yml" "in this order"
 expect_release "release fixture: deploy step with if: always() is rejected" 1 "$FIX/release-bad-if.yml" "must not have if:"
 expect_release "repo java-service-release.yml: gates, then retag, deploy, checks, comment" 0 "$ROOT/.github/workflows/java-service-release.yml"
+expect_release "release fixture: a required alarm-prefix-2 is rejected" 1 "$FIX/release-bad-required-prefix2.yml" "alarm-prefix-2 must be an optional string"
+if grep -q "^      alarm-prefix-2:" "$ROOT/.github/workflows/java-service-release.yml"; then pass "repo java-service-release.yml: has the optional alarm-prefix-2"; else fail "repo java-service-release.yml: has the optional alarm-prefix-2" "missing"; fi
 # The release's "Check the inputs" step, run with valid inputs and a given checks-ref: it MUST
 # refuse any checks-ref that is not a release tag vX.Y.Z (as pth-sim.yml does), because the
 # job runs the scripts read at checks-ref with the prod deploy role.

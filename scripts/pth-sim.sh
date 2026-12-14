@@ -17,6 +17,20 @@
 #   PTH_DEMO_DIR              the demo checkout platform-tests builds the portal from
 #   PTH_DOCKER_HOST           the Docker daemon socket, as a DOCKER_HOST value
 #
+# Portal mode (PTH_PORTAL_IMAGE=true, set by pth-sim.yml's portal-image input): <service> is the
+# portal's repo and ECR name, which need not end in -service, and there is no <short> name, so the
+# prod ECS service MUST come from PTH_ECS_SERVICE (else exit 64). PTH_PORTAL_BUILD (pth-sim.yml's
+# portal-build input) picks how the stack gets the portal:
+#   source (default) env:up -- --portal --prod-fleet with PTH_PORTAL_REF=origin/<queue branch>
+#                    (origin/gh-readonly-queue/<base>/pr-<n>-<sha>, from MG_HEAD_REF; platform-tests
+#                    takes only origin/... refs): platform-tests builds the portal from the queue
+#                    commit for the stack. The default because a
+#                    prod-built portal image carries prod-only settings (sign-in pool ids, nginx
+#                    upstream, RUM ids) and cannot run on a pth-test stack as it is.
+#   image            env:up -- --portal-image <registry>/<service>@<digest> --prod-fleet: the queue
+#                    image itself, for a portal image built to run on a stack
+# Outside portal mode PTH_PORTAL_IMAGE is unset or false and PTH_PORTAL_BUILD MUST be unset (exit 64).
+#
 # PTH_AWS_AUTH=env (.github#46, set by pth-sim.yml when the caller passes aws-role-arn): the AWS
 # credentials are the read-only pth-sim role's, exported by the workflow's OIDC step. They are
 # used as they are, no profile or file on disk can stand in for them, and platform-tests gets the
@@ -89,7 +103,20 @@ usage() { echo "usage: pth-sim.sh <service> <sha256:digest> <queue-sha>" >&2; fi
 
 # --- 1. arguments and environment
 [ $# -eq 3 ] || usage "expected 3 arguments, got $#"
-[[ $svc =~ ^[a-z0-9][a-z0-9-]*-service$ ]] || usage "service must be the repo/ECR name ending in -service (got '$svc')"
+case "${PTH_PORTAL_IMAGE:-}" in
+  true) portal=1 ;;
+  false | "") portal=0 ;;
+  *) usage "PTH_PORTAL_IMAGE must be true, false or unset (got '${PTH_PORTAL_IMAGE}')" ;;
+esac
+if [ "$portal" = 1 ]; then
+  [[ $svc =~ ^[a-z0-9][a-z0-9-]*$ ]] || usage "service must be the portal's repo/ECR name, [a-z0-9-] (got '$svc')"
+  portal_build=${PTH_PORTAL_BUILD:-source}
+  [[ $portal_build == image || $portal_build == source ]] || usage "PTH_PORTAL_BUILD must be image or source (got '$portal_build')"
+  [ -n "${PTH_ECS_SERVICE:-}" ] || usage "portal mode needs PTH_ECS_SERVICE (pth-sim.yml's ecs-service input): the portal's name gives no {short} for the template"
+else
+  [[ $svc =~ ^[a-z0-9][a-z0-9-]*-service$ ]] || usage "service must be the repo/ECR name ending in -service (got '$svc')"
+  [ -z "${PTH_PORTAL_BUILD:-}" ] || usage "PTH_PORTAL_BUILD is set ('${PTH_PORTAL_BUILD}') but PTH_PORTAL_IMAGE is not true: portal-build needs portal-image"
+fi
 [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || usage "digest must be sha256:<64 hex> (got '$digest'): the queue image job gave no digest"
 [[ $queue =~ ^[0-9a-f]{40}$ ]] || usage "queue sha must be 40 hex (got '$queue')"
 case "${PTH_AWS_AUTH:-}" in
@@ -107,7 +134,8 @@ qbranch=${MG_HEAD_REF:-}; qbranch=${qbranch#refs/heads/}
 { [[ $qbranch =~ ^gh-readonly-queue/[A-Za-z0-9._/-]+/pr-[0-9]+-[0-9a-f]{40}$ ]] && [[ $qbranch != *..* ]]; } \
   || usage "MG_HEAD_REF must be the merge_group head_ref, [refs/heads/]gh-readonly-queue/<base>/pr-<n>-<40 hex> (got '${MG_HEAD_REF:-}')"
 [[ ${GITHUB_REPOSITORY:-} =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || usage "GITHUB_REPOSITORY must be <owner>/<repo> (got '${GITHUB_REPOSITORY:-}')"
-short=${svc%-service}
+short=""
+[ "$portal" = 1 ] || short=${svc%-service}
 # Optional: the prod ECS service name, for a service whose name does not follow the template.
 [[ -z ${PTH_ECS_SERVICE:-} || ${PTH_ECS_SERVICE} =~ ^[a-z0-9][a-z0-9-]*$ ]] || usage "PTH_ECS_SERVICE must match [a-z0-9-] (got '${PTH_ECS_SERVICE}')"
 
@@ -222,7 +250,10 @@ PT="${PTH_PT_DIR}/.worktrees/verify-${PTH_STACK:-1}"; export PTH_DEMO_DIR
 git -C "${PTH_PT_DIR}" fetch -q origin && { [ -e "$PT/.git" ] || git -C "${PTH_PT_DIR}" worktree add -q --detach "$PT" "$ptsha"; } &&
   git -C "$PT" checkout -q --detach "$ptsha" && cd "$PT" && npm ci --no-audit --no-fund || exit 1
 : > "$state/ran"
-pth_stack_phase env_up; up=1; npm run env:up -- --portal --prod-fleet --image "${short}=${uri}@${digest}" && { pth_stack_phase tests; npm test -- --allow-non-master; }; rc=$?
+if [ "$portal" = 0 ]; then up_args=(--portal --prod-fleet --image "${short}=${uri}@${digest}")
+elif [ "$portal_build" = image ]; then up_args=(--portal-image "${uri}@${digest}" --prod-fleet)
+else up_args=(--portal --prod-fleet); export PTH_PORTAL_REF="origin/$qbranch"; fi
+pth_stack_phase env_up; up=1; npm run env:up -- "${up_args[@]}" && { pth_stack_phase tests; npm test -- --allow-non-master; }; rc=$?
 pth_stack_exit $rc
 ) &
 # A job cancel or timeout signals this script: pass it on so the library's traps release the

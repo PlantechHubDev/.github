@@ -16,6 +16,32 @@
 #     secrets:
 #       packages-read-token: ${{ secrets.PUBLISH_TOKEN }}
 #
+# No-Gradle mode (from v3.3.0), for an image whose Dockerfile does the whole build (e.g. a
+# JavaScript front end). Every input below defaults to today's Java build:
+#
+#     with:
+#       service-name: example-web          # its ECR repository; still pushed as :sha-<7>
+#       role-to-assume: ${{ vars.ECR_PUSH_ROLE_ARN }}
+#       checks-ref: vX.Y.Z
+#       gradle: false                      # no JDK, no Gradle, no packages-read-token needed
+#       dockerfile: Dockerfile.prod        # default Dockerfile
+#       build-args: |                      # NAME=value lines; {sha_tag} becomes sha-<7>
+#         RELEASE_ID={sha_tag}
+#         SOME_ID=${{ vars.SOME_ID }}
+#       forbidden-glob: '*.map'            # fail before the push if a file in the image matches
+#       artifact-path: build-stage:/app/sourcemaps   # <stage>:<path> copied out and uploaded
+#       artifact-name: sourcemaps-{sha_tag}
+#       platforms: linux/amd64             # default linux/amd64,linux/arm64
+#
+# The inputs are checked by scripts/image-build-inputs.sh and the image by
+# scripts/forbidden-files.sh (both covered by scripts/test-image-build.sh). The forbidden-file
+# check and the artifact build the first platform locally with the same Dockerfile and build args
+# (the same builder, so the push reuses its cache) before any AWS credentials exist; the push
+# itself is the same build-push step as before, so the push role's trust needs no change.
+# The forbidden-file check covers the first platform in platforms only. The artifact is uploaded
+# only by the run that builds the image (build is skipped when sha-<7> already exists), so a
+# release must take it from the queue run that built that image.
+#
 # Jobs: check (OIDC, looks for an existing image), build (Gradle with no AWS credentials, then OIDC and
 # push; skipped when check found the image), result (picks the digest; fails if there is none).
 # Callers' `needs` MUST point at this workflow's `digest` output and the workflow job itself, never at
@@ -36,6 +62,10 @@ on:
         description: The service name, which is also its ECR repository name, e.g. other-service.
         type: string
         required: true
+      gradle:
+        description: true (the default) builds with Gradle first; false skips the JDK and Gradle steps, for a Dockerfile that does the whole build.
+        type: boolean
+        default: true
       java-version:
         description: Zulu JDK version for Gradle.
         type: string
@@ -52,10 +82,34 @@ on:
         description: Ref (normally the same tag as the uses line) to check out PlantechHubDev/.github at, for scripts/*.sh.
         type: string
         required: true
+      dockerfile:
+        description: Path of the Dockerfile, relative to the repo root.
+        type: string
+        default: Dockerfile
+      build-args:
+        description: Docker build args, one NAME=value per line; {sha_tag} in a value becomes sha-<first 7 of the commit>. Empty (the default) passes none.
+        type: string
+        default: ''
+      forbidden-glob:
+        description: A file-name glob (find -name), e.g. '*.map'; the build fails before the push when a file in the image matches. Empty (the default) skips the check.
+        type: string
+        default: ''
+      artifact-path:
+        description: <stage>:<absolute path> in a named build stage to copy out and upload as artifact-name (e.g. build-stage:/app/sourcemaps). Empty (the default) uploads nothing.
+        type: string
+        default: ''
+      artifact-name:
+        description: Name of the artifact-path upload; {sha_tag} becomes sha-<7>. Set exactly when artifact-path is.
+        type: string
+        default: ''
+      platforms:
+        description: Platforms of the pushed image.
+        type: string
+        default: linux/amd64,linux/arm64
     secrets:
       packages-read-token:
-        description: Reads com.plantechhub packages from GitHub Packages (Maven) during the Gradle build.
-        required: true
+        description: Reads com.plantechhub packages from GitHub Packages (Maven) during the Gradle build. Required when gradle is true.
+        required: false
     outputs:
       digest:
         description: Digest (sha256:<64 hex>) of the image pushed as sha-<7>.
@@ -136,13 +190,28 @@ jobs:
           path: .pth-checks
           persist-credentials: false
 
+      - name: Check the build inputs
+        id: inputs
+        env:
+          GRADLE: ${{ inputs.gradle }}
+          HAS_TOKEN: ${{ secrets.packages-read-token != '' }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
+          BUILD_ARGS: ${{ inputs.build-args }}
+          FORBIDDEN_GLOB: ${{ inputs.forbidden-glob }}
+          ARTIFACT_PATH: ${{ inputs.artifact-path }}
+          ARTIFACT_NAME: ${{ inputs.artifact-name }}
+          PLATFORMS: ${{ inputs.platforms }}
+        run: bash .pth-checks/scripts/image-build-inputs.sh >> "$GITHUB_OUTPUT"
+
       - name: Set up JDK
+        if: inputs.gradle
         uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
           distribution: zulu
           java-version: ${{ inputs.java-version }}
 
       - name: Set up Gradle
+        if: inputs.gradle
         uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
 
       - name: Log in to GHCR (pth-mysql-test image)
@@ -164,6 +233,7 @@ jobs:
 
       # No AWS credentials exist yet: the repo's Gradle build and tests run without them.
       - name: Build with Gradle
+        if: inputs.gradle
         env:
           PACKAGES_USER: ${{ github.actor }}
           PACKAGES_TOKEN: ${{ secrets.packages-read-token }}
@@ -171,6 +241,46 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Local builds of the first platform, no push and no AWS credentials yet: the image's
+      # filesystem for the forbidden-file check, and the named stage for the artifact.
+      - name: Export the image filesystem (local, no push)
+        if: steps.inputs.outputs.forbidden-glob != ''
+        env:
+          DOCKERFILE: ${{ steps.inputs.outputs.dockerfile }}
+          BUILD_ARGS: ${{ steps.inputs.outputs.build-args }}
+          PLATFORM: ${{ steps.inputs.outputs.check-platform }}
+        run: |
+          args=(); while IFS= read -r l; do [ -z "$l" ] || args+=(--build-arg "$l"); done <<<"$BUILD_ARGS"
+          docker buildx build --platform "$PLATFORM" -f "$DOCKERFILE" "${args[@]}" --output "type=local,dest=$RUNNER_TEMP/image-fs" .
+
+      - name: No forbidden files in the image
+        if: steps.inputs.outputs.forbidden-glob != ''
+        env:
+          GLOB: ${{ steps.inputs.outputs.forbidden-glob }}
+        run: bash .pth-checks/scripts/forbidden-files.sh "$RUNNER_TEMP/image-fs" "$GLOB"
+
+      - name: Export the build-stage artifact (local, no push)
+        if: steps.inputs.outputs.artifact-stage != ''
+        env:
+          DOCKERFILE: ${{ steps.inputs.outputs.dockerfile }}
+          BUILD_ARGS: ${{ steps.inputs.outputs.build-args }}
+          PLATFORM: ${{ steps.inputs.outputs.check-platform }}
+          STAGE: ${{ steps.inputs.outputs.artifact-stage }}
+          SRC: ${{ steps.inputs.outputs.artifact-src }}
+        run: |
+          args=(); while IFS= read -r l; do [ -z "$l" ] || args+=(--build-arg "$l"); done <<<"$BUILD_ARGS"
+          docker buildx build --platform "$PLATFORM" -f "$DOCKERFILE" "${args[@]}" --target "$STAGE" --output "type=local,dest=$RUNNER_TEMP/stage-fs" .
+          [ -e "$RUNNER_TEMP/stage-fs$SRC" ] || { echo "::error::artifact-path: $SRC does not exist in stage $STAGE"; exit 1; }
+
+      - name: Upload the build-stage artifact
+        if: steps.inputs.outputs.artifact-stage != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.inputs.outputs.artifact-name }}
+          path: ${{ runner.temp }}/stage-fs${{ steps.inputs.outputs.artifact-src }}
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
@@ -191,7 +301,9 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          file: ${{ steps.inputs.outputs.dockerfile }}
+          build-args: ${{ steps.inputs.outputs.build-args }}
+          platforms: ${{ steps.inputs.outputs.platforms }}
           push: true
           provenance: false
           sbom: false
