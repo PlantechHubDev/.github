@@ -8,6 +8,8 @@
 # public repo; a missing one is exit 64 naming every missing one):
 #   PTH_ECS_CLUSTER           the prod ECS cluster name
 #   PTH_ECS_SERVICE_TEMPLATE  the prod ECS service name, with {short} for <service> minus -service
+#   PTH_ECS_SERVICE           optional: the prod ECS service name itself (set by pth-sim.yml's ecs-service
+#                             input), used instead of the template; only [a-z0-9-] (else exit 64)
 #   PTH_AWS_PROFILE           the read-only AWS SSO profile (not needed with PTH_AWS_AUTH=env)
 #   PTH_STACK_LIB             path of the handbook's pth-stack library
 #   PT_REF                    path of the handbook's pt-ref
@@ -106,6 +108,8 @@ qbranch=${MG_HEAD_REF:-}; qbranch=${qbranch#refs/heads/}
   || usage "MG_HEAD_REF must be the merge_group head_ref, [refs/heads/]gh-readonly-queue/<base>/pr-<n>-<40 hex> (got '${MG_HEAD_REF:-}')"
 [[ ${GITHUB_REPOSITORY:-} =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || usage "GITHUB_REPOSITORY must be <owner>/<repo> (got '${GITHUB_REPOSITORY:-}')"
 short=${svc%-service}
+# Optional: the prod ECS service name, for a service whose name does not follow the template.
+[[ -z ${PTH_ECS_SERVICE:-} || ${PTH_ECS_SERVICE} =~ ^[a-z0-9][a-z0-9-]*$ ]] || usage "PTH_ECS_SERVICE must match [a-z0-9-] (got '${PTH_ECS_SERVICE}')"
 
 # Read-only AWS, as platform-tests lib/aws.ts (awsEnv) does: the role's exported credentials with
 # PTH_AWS_AUTH=env, else the runner's SSO profile. creds_msg: what exit 4 says for each.
@@ -150,6 +154,7 @@ awsj() {
 
 # --- 2. what prod runs, and the queue image
 ecs=${PTH_ECS_SERVICE_TEMPLATE//\{short\}/$short}
+[ -z "${PTH_ECS_SERVICE:-}" ] || ecs=$PTH_ECS_SERVICE
 awsj ecs list-tasks --cluster "$PTH_ECS_CLUSTER" --service-name "$ecs" --desired-status RUNNING
 arns=$(jq -r '.taskArns[]?' <<<"$J")
 [ -n "$arns" ] || finish 2 "no RUNNING task for $ecs" "resolver error"

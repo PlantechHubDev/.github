@@ -256,4 +256,16 @@ out=$(env "${ROLE[@]}" PTH_AWS_AUTH=oidc bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSH
 if [ "$code" = 64 ]; then pass "role: an unknown PTH_AWS_AUTH exits 64"; else fail "role: an unknown PTH_AWS_AUTH exits 64" "exit $code; output: $out"; fi
 has "role: an unknown PTH_AWS_AUTH is named" "PTH_AWS_AUTH"
 
+# --- ecs-service override (PTH_ECS_SERVICE, from pth-sim.yml's ecs-service input)
+PTH_ECS_SERVICE="" run "ecsDefaultUnchanged: empty override exits 0" 0 $SVC "$Q" "$QSHA"
+logs "ecsDefaultUnchanged: template used" "$AWS_LOG" "ecs list-tasks --cluster cluster-a --service-name svc-example-ecs --desired-status RUNNING"
+FAKE_SERVICE=ai-scenario-builder-service GITHUB_REPOSITORY=PlantechHubDev/ai-scenario-builder-service PTH_ECS_SERVICE=prod-ai-scenario-builder-svc run "ecsOverrideUsed: exits 0" 0 ai-scenario-builder-service "$Q" "$QSHA"
+logs "ecsOverrideUsed: override reaches ecs list-tasks" "$AWS_LOG" "ecs list-tasks --cluster cluster-a --service-name prod-ai-scenario-builder-svc --desired-status RUNNING"
+nologs "ecsOverrideUsed: template not used" "$AWS_LOG" "svc-ai-scenario-builder-ecs"
+logs "ecsOverrideUsed: --image short name drops -service" "$NPM_LOG" "--image ai-scenario-builder=registry.example/ai-scenario-builder-service@$Q"
+for bad in 'Prod-svc' 'prod_svc' 'prod svc' 'prod/svc' 'prod;svc' '-prod-svc'; do
+  PTH_ECS_SERVICE=$bad run "ecsOverrideRejectsBadName: '$bad' exits 64" 64 $SVC "$Q" "$QSHA"
+  empty "ecsOverrideRejectsBadName: '$bad' no aws call" "$AWS_LOG"
+done
+
 exit $status

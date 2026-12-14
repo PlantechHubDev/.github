@@ -44,6 +44,7 @@
 # each one that is missing.
 #   PTH_ECS_CLUSTER           the prod ECS cluster name
 #   PTH_ECS_SERVICE_TEMPLATE  the prod ECS service name, with {short} for <service> minus -service
+#   (the optional ecs-service input sets PTH_ECS_SERVICE and replaces the template for one caller)
 #   PTH_AWS_PROFILE           the read-only AWS SSO profile (only used when aws-role-arn is empty)
 #   PTH_STACK_LIB             path of the handbook's pth-stack library
 #   PT_REF                    path of the handbook's pt-ref
@@ -78,6 +79,11 @@ on:
         required: true
       aws-role-arn:
         description: The read-only pth-sim role to assume through OIDC (for example vars.PTH_SIM_ROLE_ARN). Empty uses the runner's SSO profile, as before.
+        type: string
+        required: false
+        default: ""
+      ecs-service:
+        description: The prod ECS service name, for a service whose name does not follow the runner's template. Only [a-z0-9-]. Empty uses the runner's template, as before.
         type: string
         required: false
         default: ""
@@ -132,6 +138,7 @@ jobs:
       - name: Simulate prod on the queue image
         env:
           PTH_AWS_AUTH: ${{ inputs.aws-role-arn != '' && 'env' || '' }}
+          PTH_ECS_SERVICE: ${{ inputs.ecs-service }}
           SERVICE: ${{ inputs.service-name }}
           DIGEST: ${{ inputs.digest }}
           QUEUE_SHA: ${{ github.sha }}
