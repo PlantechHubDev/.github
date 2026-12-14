@@ -14,9 +14,9 @@ unset FAKE_ROLLOUT_SEQ FAKE_DIGEST FAKE_ERRORS FAKE_ALARM
 status=0
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1: $2"; status=1; }
-run() { # run <name> <want-exit>: the script on fixed arguments, fresh state; output in $out
+run() { # run <name> <want-exit> [<alarm-prefix-2>]: the script on fixed arguments, fresh state; output in $out
   local name=$1 want=$2; : > "$AWS_LOG"; rm -f "$FAKE_STATE"
-  out=$(bash "$HERE/post-deploy-checks.sh" cluster-a example-svc "$WANT_DIGEST" 2026-12-03T00:00:00Z /ecs/example prod-example 2>&1); code=$?
+  out=$(bash "$HERE/post-deploy-checks.sh" cluster-a example-svc "$WANT_DIGEST" 2026-12-03T00:00:00Z /ecs/example prod-example "${@:3}" 2>&1); code=$?
   if [ "$code" = "$want" ]; then pass "$name"; else fail "$name" "exit $code want $want: $out"; fi
 }
 has()  { if [[ $out == *"$2"* ]]; then pass "$1"; else fail "$1" "lacks '$2': $out"; fi; }
@@ -50,4 +50,22 @@ FAKE_ERRORS=2 run "ERROR lines fail" 1
 has "ERROR lines: counted" "FAIL logs: 2 ERROR line(s)"
 FAKE_ALARM=prod-example-error-alarm run "an alarm in ALARM fails" 1
 has "alarm: named" "FAIL alarms: in ALARM: prod-example-error-alarm"
+# --- the optional second alarm prefix (alarm-prefix-2, e.g. the portal's RUM alarms)
+alarm_calls() { local n; n=$(grep -c "^cloudwatch describe-alarms" "$AWS_LOG"); if [ "$n" = "$2" ]; then pass "$1"; else fail "$1" "$n describe-alarms calls, want $2"; fi; }
+FAKE_ALARM=prod-portal-web-js-errors run "secondAlarmPrefixChecked: an alarm in ALARM under the second prefix fails" 1 prod-portal-web
+has "secondAlarmPrefixChecked: named" "FAIL alarms: in ALARM: prod-portal-web-js-errors"
+has "secondAlarmPrefixChecked: first prefix still passes" "PASS alarms (none of the 1 alarms prod-example* in ALARM)"
+if grep -q -- "--alarm-name-prefix prod-portal-web " "$AWS_LOG"; then pass "secondAlarmPrefixChecked: read by its prefix"; else fail "secondAlarmPrefixChecked: read by its prefix" "$(cat "$AWS_LOG")"; fi
+run "secondAlarmPrefixChecked: both OK passes" 0 prod-portal-web
+has "secondAlarmPrefixChecked: second prefix PASS" "PASS alarms (none of the 1 alarms prod-portal-web* in ALARM)"
+alarm_calls "secondAlarmPrefixChecked: two alarm reads" 2
+run "secondAlarmPrefixChecked: no alarm under the second prefix exits 2" 2 prod-nothing-here
+has "secondAlarmPrefixChecked: says which prefix names nothing" "no alarm named prod-nothing-here*"
+run "secondAlarmPrefixChecked: a space in the second prefix is a usage error" 64 "prod portal"
+FAKE_ALARM=prod-portal-web-js-errors run "secondAlarmPrefixUnsetUnchanged: no 7th argument ignores the portal alarm" 0
+alarm_calls "secondAlarmPrefixUnsetUnchanged: one alarm read" 1
+FAKE_ALARM=prod-portal-web-js-errors run "secondAlarmPrefixUnsetUnchanged: an empty 7th argument is unset" 0 ""
+alarm_calls "secondAlarmPrefixUnsetUnchanged: empty, one alarm read" 1
+FAKE_ALARM=prod-example-error-alarm run "secondAlarmPrefixChecked: first prefix in ALARM still fails with a second prefix" 1 prod-portal-web
+has "secondAlarmPrefixChecked: first prefix named" "FAIL alarms: in ALARM: prod-example-error-alarm"
 exit $status
