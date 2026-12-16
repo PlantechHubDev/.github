@@ -227,6 +227,13 @@ for _ in $(seq 100); do grep -qF '| test' "$NPM_LOG" && break; sleep 0.1; done
 kill -TERM "$spid"; wait "$spid"; out=$(cat "$T/term.out")
 logs "SIGTERM: a slow env:down still finishes" "$NPM_LOG" "down-finished"
 logs "SIGTERM: slow teardown, stack released" "$STACK_LOG" "released"
+# A cancel stops the watchdog: the limit passing during the teardown neither kills it nor reports 6.
+: > "$NPM_LOG"; : > "$STACK_LOG"
+PTH_SIM_RUN_LIMIT_SECONDS=3 FAKE_DOWN_SLEEP=5 FAKE_TEST_SLEEP=30 bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" > "$T/term.out" 2>&1 & spid=$!
+for _ in $(seq 100); do grep -qF '| test' "$NPM_LOG" && break; sleep 0.1; done
+kill -TERM "$spid"; wait "$spid"; out=$(cat "$T/term.out")
+logs "SIGTERM near the limit: env:down still finishes" "$NPM_LOG" "down-finished"
+last "SIGTERM near the limit: RESULT 143, not 6" "RESULT 143"
 # A cancel or timeout during the wait for a stack says so.
 : > "$NPM_LOG"; : > "$STACK_LOG"; : > "$GITHUB_STEP_SUMMARY"
 FAKE_STACK_BUSY=1 FAKE_STACK_WAIT=30 bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" > "$T/term.out" 2>&1 & spid=$!
@@ -248,7 +255,7 @@ logs "run limit: a slow env:down still finishes" "$NPM_LOG" "down-finished"
 logs "run limit: slow teardown, stack released" "$STACK_LOG" "released"
 PTH_SIM_RUN_LIMIT_SECONDS=2 FAKE_DOWN_SLEEP=4 run "run limit: tests passed before the limit, slow teardown past it, exits 0" 0 $SVC "$Q" "$QSHA"
 logs "run limit: teardown past the limit still finishes" "$NPM_LOG" "down-finished"
-has "run limit: tests passed, no limit message" "RESULT 0"
+if [[ $out == *"run limit reached"* ]]; then fail "run limit: tests passed, no limit message" "$out"; else pass "run limit: tests passed, no limit message"; fi
 PTH_SIM_RUN_LIMIT_SECONDS=2 FAKE_STACK_BUSY=1 FAKE_STACK_LEASE_AFTER_WAIT=1 FAKE_STACK_WAIT=4 run "run limit: the wait for a stack does not count" 0 $SVC "$Q" "$QSHA"
 has "run limit: says it leased after waiting" "leased pth-test stack"
 last "run limit: wait then pass, RESULT 0 is the last line" "RESULT 0"

@@ -303,7 +303,8 @@ where() {
   stop_run
 ) & wd=$!
 stop_watchdog() { kill -TERM "$wd" 2>/dev/null; wait "$wd" 2>/dev/null; }
-trap 'echo "pth-sim: cancelled (job cancel or timeout) while $(where)" >&2; stop_run; wait "$pid"' INT TERM HUP
+# A cancel stops the watchdog first, so the limit cannot later cut short the teardown.
+trap 'echo "pth-sim: cancelled (job cancel or timeout) while $(where)" >&2; stop_watchdog; stop_run; wait "$pid"' INT TERM HUP
 wait "$pid"; rc=$?
 trap - INT TERM HUP
 stop_watchdog
