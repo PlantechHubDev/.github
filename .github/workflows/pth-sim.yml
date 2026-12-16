@@ -30,7 +30,7 @@
 # stack and runs env:up --prod-fleet --image <short>=<registry>/<service>@<digest>, then npm test.
 # (Portal mode: see above.) Exit codes: 0 pass, 1 simulation failed, 2 resolver/setup error, 3 more than one paired
 # platform-tests change (split the release), 4 AWS SSO expired (run aws sso login), 5 queue entry
-# gone (the queue dropped it while the job waited), 64 usage.
+# gone (the queue dropped it while the job waited), 6 run limit reached, 64 usage.
 #
 # Keeping the pth-test runner to queue runs at a release tag: the job runs only on merge_group
 # (job-level if, so a pull_request or push run never dispatches to the runner), and its first
@@ -40,9 +40,21 @@
 # and no branch of this one, can reach the runner (configured in the org settings, outside this
 # repo).
 #
-# Timeouts: timeout-minutes is 90. The merge queue's check timeout is 180 minutes, so pth-sim
-# (90) plus the image job before it (about 45) stays under it. A runner that is offline or asleep
-# stalls the queue until it comes back or the job times out; a job that waited for it does not
+# Timeouts (.github#62): the run (env:up and the suite) gets 150 minutes counted from the moment
+# pth-sim.sh leases a pth-test stack, not from job start, so a wait for a busy pool no longer
+# eats the test budget (integration-service#480's queue run waited 51 minutes and was cancelled
+# mid-suite with every test passing; a full simulation takes about 75 minutes). pth-sim.sh's
+# watchdog enforces it (PTH_SIM_RUN_LIMIT_SECONDS, default 9000; exit 6). timeout-minutes (175)
+# is only the backstop for the wait. 150 is an upper bound: the merge queue's check timeout
+# (180 minutes) covers the image job (up to 45), the wait and the run together, so after a long
+# wait the queue's limit usually ends the entry first (a 51-minute wait still leaves about 85
+# minutes, enough for the suite). The teardown (env:down) after the tests is not limited. A
+# cancel or timeout says in the log whether the run was waiting for a stack or testing. With
+# aws-role-arn the role session lasts 2 hours (its maximum) from job start: a run that leases
+# after that ends with exit 4 at the credential re-check after the lease, and one that leases
+# shortly before can still lose its AWS reads during env:up when the session runs out.
+#
+# A runner that is offline or asleep stalls the queue until it comes back or the job times out; a job that waited for it does not
 # start a stale simulation: pth-sim.sh first checks that the queue entry's branch
 # (MG_HEAD_REF, the merge_group head_ref) still exists and exits 5 when it is gone.
 #
@@ -114,7 +126,8 @@ jobs:
     # Never dispatched to the pth-test runner outside the merge queue.
     if: github.event_name == 'merge_group'
     runs-on: [self-hosted, pth-test]
-    timeout-minutes: 90
+    # Backstop for the wait for a stack; the 150-minute run limit counts from the lease (see above).
+    timeout-minutes: 175
     permissions:
       contents: read
       id-token: write
@@ -141,8 +154,8 @@ jobs:
           path: .pth-checks
           persist-credentials: false
 
-      # The read-only role, when the caller passes one. 7200 s covers the job's 90-minute timeout,
-      # stack wait included, with headroom (the role's maximum session is 2 hours).
+      # The read-only role, when the caller passes one. 7200 s is the role's maximum session (2
+      # hours); a run that leases a stack after it has expired ends with exit 4 (see Timeouts).
       - name: Configure AWS credentials (OIDC, read-only pth-sim role)
         if: inputs.aws-role-arn != ''
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0

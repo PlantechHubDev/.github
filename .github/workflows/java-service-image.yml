@@ -167,7 +167,9 @@ jobs:
     needs: check
     if: needs.check.outputs.digest == ''
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The full Gradle build, tests included, runs here: setting-service's queue builds take
+    # 15-26 minutes and one hit the old 30-minute limit (.github#63).
+    timeout-minutes: 45
     permissions:
       contents: read
       id-token: write

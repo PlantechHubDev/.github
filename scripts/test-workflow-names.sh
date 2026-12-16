@@ -214,7 +214,7 @@ guardcheck "README ci-ok guard: pull_request, both skipped passes" 0 pull_reques
 
 # --- pth-sim.yml keeps the self-hosted pth-test runner to merge-queue runs at a release tag.
 # pthsim <file> <check|step>: "check" exits 0 when the pth-sim job has the job-level
-# `if: github.event_name == 'merge_group'`, timeout-minutes 90, and a first step (before any
+# `if: github.event_name == 'merge_group'`, timeout-minutes 175 (.github#62), and a first step (before any
 # checkout) that takes checks-ref through env CHECKS_REF; else 1 with a message. "step" prints
 # that first step's run script, so the test can run it.
 pthsim() {
@@ -283,8 +283,8 @@ if m:
     cond = m.group(1)
 if cond != "github.event_name == 'merge_group'":
     fail("the pth-sim job needs the job-level if: github.event_name == 'merge_group' (got '%s')" % keys.get("if", ""))
-if keys.get("timeout-minutes") != "90":
-    fail("the pth-sim job needs timeout-minutes: 90 (got '%s')" % keys.get("timeout-minutes", ""))
+if keys.get("timeout-minutes") != "175":
+    fail("the pth-sim job needs timeout-minutes: 175 (got '%s')" % keys.get("timeout-minutes", ""))
 if "actions/checkout" in text:
     fail("the first pth-sim step must check checks-ref before any checkout")
 if not re.search(r"^\s+CHECKS_REF:\s*\$\{\{\s*inputs\.checks-ref\s*\}\}\s*$", text, re.M):
@@ -312,7 +312,7 @@ tagcheck() {
 expect_pthsim "pth-sim fixture ok" 0 "$FIX/pthsim-good.yml"
 expect_pthsim "pth-sim fixture: no job if" 1 "$FIX/pthsim-bad-no-if.yml" "github.event_name == 'merge_group'"
 expect_pthsim "pth-sim fixture: checkout before the tag check" 1 "$FIX/pthsim-bad-checkout-first.yml" "before any checkout"
-expect_pthsim "pth-sim fixture: timeout not 90" 1 "$FIX/pthsim-bad-timeout.yml" "timeout-minutes: 90"
+expect_pthsim "pth-sim fixture: timeout not 175" 1 "$FIX/pthsim-bad-timeout.yml" "timeout-minutes: 175"
 expect_pthsim "repo pth-sim.yml: queue-only, tag-checked" 0 "$ROOT/.github/workflows/pth-sim.yml"
 tagcheck "pth-sim tag check: v2.4.0 passes" 0 v2.4.0
 tagcheck "pth-sim tag check: v10.0.12 passes" 0 v10.0.12
