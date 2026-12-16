@@ -265,6 +265,8 @@ if [ "$portal" = 0 ]; then up_args=(--portal --prod-fleet --image "${short}=${ur
 elif [ "$portal_build" = image ]; then up_args=(--portal-image "${uri}@${digest}" --prod-fleet)
 else up_args=(--portal --prod-fleet); export PTH_PORTAL_REF="origin/$qbranch"; fi
 pth_stack_phase env_up; up=1; npm run env:up -- "${up_args[@]}" && { pth_stack_phase tests; npm test -- --allow-non-master; }; rc=$?
+# The run limit covers setup, env:up and the tests, not the teardown that follows.
+: > "$state/tested"
 pth_stack_exit $rc
 ) &
 # A job cancel or timeout signals this script: pass it on so the library's traps release the
@@ -272,14 +274,14 @@ pth_stack_exit $rc
 # direct children (npm) get the TERM too. The subshell is signalled first, so its trap is already
 # pending when the child dies and runs before the block's normal exit path.
 pid=$!
-# stop_run: TERM the run. Its children are listed first, because a subshell with no trap yet (still
-# waiting for a stack) dies at once and its children would then no longer be found by parent.
+# stop_run: TERM the run and the children it has now. They are listed before the TERM, because a
+# subshell with no trap yet (still waiting for a stack) dies at once and its children would then no
+# longer be found by parent; and only those, so the env:down the lease trap starts is not killed.
 stop_run() {
   local kids; kids=$(pgrep -P "$pid" 2>/dev/null)
   kill -TERM "$pid" 2>/dev/null
   # shellcheck disable=SC2086  # one argument per pid
   [ -z "$kids" ] || kill -TERM $kids 2>/dev/null
-  pkill -TERM -P "$pid" 2>/dev/null
 }
 # where: what the run was doing, for a cancel or the limit (.github#62).
 where() {
@@ -295,6 +297,7 @@ where() {
   while [ ! -e "$state/leased" ]; do sleep 1 & wait $!; done
   left=$(( $(cat "$state/leased") + limit - $(date +%s) ))
   [ "$left" -le 0 ] || { sleep "$left" & wait $!; }
+  [ ! -e "$state/tested" ] || exit 0
   : > "$state/limit"
   echo "pth-sim: run limit reached: $((limit / 60)) minutes after the stack lease; stopping the run while $(where)" >&2
   stop_run

@@ -11,7 +11,7 @@ export PATH="$BIN:$PATH"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export AWS_LOG=$T/aws.log GH_LOG=$T/gh.log PT_LOG=$T/pt.log NPM_LOG=$T/npm.log STACK_LOG=$T/stack.log
 export PT_REF=$BIN/pt-ref PTH_STACK_LIB=$BIN/pth-stack GITHUB_STEP_SUMMARY=$T/summary.md
-unset PTH_SIM_RUN_LIMIT_SECONDS FAKE_STACK_LEASE_AFTER_WAIT FAKE_STACK_WAIT FAKE_SSO FAKE_SSO_FROM FAKE_URI FAKE_TAGS FAKE_GH_EXIT FAKE_DEPLOYED_2 FAKE_TEST_EXIT FAKE_TEST_SLEEP FAKE_UP_EXIT FAKE_CI_EXIT FAKE_STACK_BUSY FAKE_STACK_REFUSE PT_EXIT PT_ERR
+unset FAKE_DOWN_SLEEP PTH_SIM_RUN_LIMIT_SECONDS FAKE_STACK_LEASE_AFTER_WAIT FAKE_STACK_WAIT FAKE_SSO FAKE_SSO_FROM FAKE_URI FAKE_TAGS FAKE_GH_EXIT FAKE_DEPLOYED_2 FAKE_TEST_EXIT FAKE_TEST_SLEEP FAKE_UP_EXIT FAKE_CI_EXIT FAKE_STACK_BUSY FAKE_STACK_REFUSE PT_EXIT PT_ERR
 unset PTH_STACK PTH_STACK_LOCK DEV PTH_PORTAL_IMAGE PTH_PORTAL_BUILD PTH_ECS_SERVICE PTH_PORTAL_REF
 
 # The runner env (set in the pth-test runner's environment; placeholders here). PTH_PT_DIR is a
@@ -220,6 +220,13 @@ logs "SIGTERM: stack released" "$STACK_LOG" "released"
 logs "SIGTERM: env:down ran" "$NPM_LOG" "run env:down"
 last "SIGTERM: RESULT is the last line" "RESULT 143"
 has "SIGTERM: says it was testing" "cancelled (job cancel or timeout) while testing"
+# A cancel lets the teardown finish (env:down is not killed with the tests).
+: > "$NPM_LOG"; : > "$STACK_LOG"
+FAKE_DOWN_SLEEP=2 FAKE_TEST_SLEEP=30 bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" > "$T/term.out" 2>&1 & spid=$!
+for _ in $(seq 100); do grep -qF '| test' "$NPM_LOG" && break; sleep 0.1; done
+kill -TERM "$spid"; wait "$spid"; out=$(cat "$T/term.out")
+logs "SIGTERM: a slow env:down still finishes" "$NPM_LOG" "down-finished"
+logs "SIGTERM: slow teardown, stack released" "$STACK_LOG" "released"
 # A cancel or timeout during the wait for a stack says so.
 : > "$NPM_LOG"; : > "$STACK_LOG"; : > "$GITHUB_STEP_SUMMARY"
 FAKE_STACK_BUSY=1 FAKE_STACK_WAIT=30 bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" > "$T/term.out" 2>&1 & spid=$!
@@ -236,6 +243,12 @@ logs "run limit: stack released" "$STACK_LOG" "released"
 logs "run limit: env:down ran" "$NPM_LOG" "run env:down"
 logs "run limit: summary says so" "$GITHUB_STEP_SUMMARY" "run limit reached"
 last "run limit: RESULT 6 is the last line" "RESULT 6"
+PTH_SIM_RUN_LIMIT_SECONDS=2 FAKE_DOWN_SLEEP=2 FAKE_TEST_SLEEP=30 run "run limit: slow teardown, exits 6" 6 $SVC "$Q" "$QSHA"
+logs "run limit: a slow env:down still finishes" "$NPM_LOG" "down-finished"
+logs "run limit: slow teardown, stack released" "$STACK_LOG" "released"
+PTH_SIM_RUN_LIMIT_SECONDS=2 FAKE_DOWN_SLEEP=4 run "run limit: tests passed before the limit, slow teardown past it, exits 0" 0 $SVC "$Q" "$QSHA"
+logs "run limit: teardown past the limit still finishes" "$NPM_LOG" "down-finished"
+has "run limit: tests passed, no limit message" "RESULT 0"
 PTH_SIM_RUN_LIMIT_SECONDS=2 FAKE_STACK_BUSY=1 FAKE_STACK_LEASE_AFTER_WAIT=1 FAKE_STACK_WAIT=4 run "run limit: the wait for a stack does not count" 0 $SVC "$Q" "$QSHA"
 has "run limit: says it leased after waiting" "leased pth-test stack"
 last "run limit: wait then pass, RESULT 0 is the last line" "RESULT 0"
