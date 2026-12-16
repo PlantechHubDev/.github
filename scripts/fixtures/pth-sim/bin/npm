@@ -2,7 +2,8 @@
 # Fake npm for test-pth-sim.sh. Logs "<cwd> | <argv>" (one line) to $NPM_LOG.
 # `npm test ...` exits $FAKE_TEST_EXIT (default 0), or with FAKE_TEST_SLEEP set becomes
 # `sleep $FAKE_TEST_SLEEP` (a long test run to signal); `npm ci` exits $FAKE_CI_EXIT (default 0); `npm run env:up ...` exits $FAKE_UP_EXIT
-# (default 0); everything else (ci, env:down) exits 0. Prints a line on stdout so a test can
+# (default 0); `npm run env:down` sleeps FAKE_DOWN_SLEEP seconds (default none) and then logs
+# "down-finished" to $NPM_LOG; everything else (ci) exits 0. Prints a line on stdout so a test can
 # see whether cleanup output lands after RESULT. `npm run env:up` also logs DOCKER_HOST and
 # PTH_DEMO_DIR, PTH_AWS_AUTH, AWS_PROFILE, whether AWS_ACCESS_KEY_ID is set and PTH_PORTAL_REF
 # (ending in |; one line) to
@@ -15,5 +16,6 @@ case "$1 ${2:-}" in
   "ci "*) exit "${FAKE_CI_EXIT:-0}" ;;
   "run env:up") [ -z "${NPM_ENV_LOG:-}" ] || echo "DOCKER_HOST=${DOCKER_HOST:-} PTH_DEMO_DIR=${PTH_DEMO_DIR:-} PTH_AWS_AUTH=${PTH_AWS_AUTH:-} AWS_PROFILE=${AWS_PROFILE:-} KEY=${AWS_ACCESS_KEY_ID:+set} PORTAL_REF=${PTH_PORTAL_REF:-}|" >> "$NPM_ENV_LOG"
                 exit "${FAKE_UP_EXIT:-0}" ;;
+  "run env:down") if [ -n "${FAKE_DOWN_SLEEP:-}" ]; then sleep "$FAKE_DOWN_SLEEP"; fi; echo "down-finished" >> "$NPM_LOG"; exit 0 ;;
 esac
 exit 0

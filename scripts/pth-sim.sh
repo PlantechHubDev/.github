@@ -60,13 +60,18 @@
 #      re-checks the SSO session (it may expire during a long wait) and ends the run with exit 4;
 #      the block runs in the background so INT/TERM/HUP (job cancel or timeout) are forwarded
 #      to it and the library's traps release the lease.
+#      Run limit (.github#62): the run gets PTH_SIM_RUN_LIMIT_SECONDS (default 9000, 150 minutes)
+#      counted from the stack lease, not from job start, so a wait for a busy pool does not eat
+#      the test budget. A watchdog stops the run when the limit passes (exit 6). The job's own
+#      timeout-minutes in pth-sim.yml is only a backstop for the wait. A cancel or timeout says
+#      in the log whether the run was waiting for a stack or testing.
 #   6. A markdown summary to $GITHUB_STEP_SUMMARY (service, queue sha, deployed sha,
 #      platform-tests commit, result).
 #
 # Exit: 0 pass; 1 simulation failed (env:up or tests); 2 resolver or setup error (ECS, ECR,
 # deployed sha, pt-ref, stack lease, worktree or npm ci); 3 more than one paired platform-tests
-# change; 4 AWS credentials unavailable (SSO expired, or the role's credentials missing or refused); 5 queue entry gone (its merge-queue branch no longer exists); 64
-# usage. Prints "RESULT <rc>" last.
+# change; 4 AWS credentials unavailable (SSO expired, or the role's credentials missing or refused); 5 queue entry gone (its merge-queue branch no longer exists); 6 run
+# limit reached (PTH_SIM_RUN_LIMIT_SECONDS after the stack lease); 64 usage. Prints "RESULT <rc>" last.
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -119,6 +124,8 @@ else
 fi
 [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || usage "digest must be sha256:<64 hex> (got '$digest'): the queue image job gave no digest"
 [[ $queue =~ ^[0-9a-f]{40}$ ]] || usage "queue sha must be 40 hex (got '$queue')"
+limit=${PTH_SIM_RUN_LIMIT_SECONDS:-9000}
+[[ $limit =~ ^[1-9][0-9]*$ ]] || usage "PTH_SIM_RUN_LIMIT_SECONDS must be a positive whole number of seconds (got '$limit')"
 case "${PTH_AWS_AUTH:-}" in
   "") ;;
   env) r=""; for v in $RUNNER_ENV; do [ "$v" = PTH_AWS_PROFILE ] || r="$r $v"; done; RUNNER_ENV=${r# } ;;
@@ -235,8 +242,12 @@ up=0
 pth_stack_down() { [ "$up" = 1 ] && pth_stack_phase env_down && npm run env:down; }
 export PTH_PT_REF="$ptref"
 pth_stack_try; t=$?
-if [ "$t" = 75 ]; then echo "pth-sim: waiting for a pth-test stack (all busy); the job's timeout bounds the wait"; pth_stack_take
+if [ "$t" = 75 ]; then echo "pth-sim: waiting for a pth-test stack (all busy); the job's timeout bounds the wait, and the run limit starts at the lease"; pth_stack_take
 elif [ "$t" != 0 ]; then exit "$t"; fi
+# The run limit counts from here. The watchdog below waits for this file, so it is written whole
+# and then renamed: it never sees it empty.
+date +%s > "$state/leased.new" && mv "$state/leased.new" "$state/leased"
+echo "pth-sim: leased pth-test stack ${PTH_STACK:-?}; run limit $((limit / 60)) minutes from now"
 # The credentials may have expired while the run waited for a stack: re-check before env:up.
 if ! aws sts get-caller-identity --output json >/dev/null 2>"$err"; then
   if grep -Eqi -- "$SSO_ERRORS" "$err"; then : > "$state/sso"; exit 4; fi
@@ -254,6 +265,8 @@ if [ "$portal" = 0 ]; then up_args=(--portal --prod-fleet --image "${short}=${ur
 elif [ "$portal_build" = image ]; then up_args=(--portal-image "${uri}@${digest}" --prod-fleet)
 else up_args=(--portal --prod-fleet); export PTH_PORTAL_REF="origin/$qbranch"; fi
 pth_stack_phase env_up; up=1; npm run env:up -- "${up_args[@]}" && { pth_stack_phase tests; npm test -- --allow-non-master; }; rc=$?
+# The run limit covers setup, env:up and the tests, not the teardown that follows.
+: > "$state/tested"
 pth_stack_exit $rc
 ) &
 # A job cancel or timeout signals this script: pass it on so the library's traps release the
@@ -261,9 +274,44 @@ pth_stack_exit $rc
 # direct children (npm) get the TERM too. The subshell is signalled first, so its trap is already
 # pending when the child dies and runs before the block's normal exit path.
 pid=$!
-trap 'kill -TERM "$pid" 2>/dev/null; pkill -TERM -P "$pid" 2>/dev/null; wait "$pid"' INT TERM HUP
+# stop_run: TERM the run and the children it has now. They are listed before the TERM, because a
+# subshell with no trap yet (still waiting for a stack) dies at once and its children would then no
+# longer be found by parent; and only those, so the env:down the lease trap starts is not killed.
+stop_run() {
+  local kids; kids=$(pgrep -P "$pid" 2>/dev/null)
+  kill -TERM "$pid" 2>/dev/null
+  # shellcheck disable=SC2086  # one argument per pid
+  [ -z "$kids" ] || kill -TERM $kids 2>/dev/null
+}
+# where: what the run was doing, for a cancel or the limit (.github#62).
+where() {
+  if [ -e "$state/leased" ]; then echo "testing ($(( ($(date +%s) - $(cat "$state/leased")) / 60 )) minutes after the stack lease)"
+  else echo "waiting for a pth-test stack"; fi
+}
+# The watchdog: once the stack is leased, stop the run when the limit passes. The wait before
+# the lease is bounded only by the job's timeout. Its sleep runs in the background so that the
+# TERM from stop_watchdog ends it at once (bash runs a trap during wait, not during a
+# foreground child), and the trap takes that sleep with it.
+(
+  trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM
+  while [ ! -e "$state/leased" ]; do sleep 1 & wait $!; done
+  left=$(( $(cat "$state/leased") + limit - $(date +%s) ))
+  [ "$left" -le 0 ] || { sleep "$left" & wait $!; }
+  [ ! -e "$state/tested" ] || exit 0
+  : > "$state/limit"
+  echo "pth-sim: run limit reached: $((limit / 60)) minutes after the stack lease; stopping the run while $(where)" >&2
+  stop_run
+) & wd=$!
+stop_watchdog() { kill -TERM "$wd" 2>/dev/null; wait "$wd" 2>/dev/null; }
+# A cancel stops the watchdog first, so the limit cannot later cut short the teardown.
+trap 'echo "pth-sim: cancelled (job cancel or timeout) while $(where)" >&2; stop_watchdog; stop_run; wait "$pid"' INT TERM HUP
 wait "$pid"; rc=$?
 trap - INT TERM HUP
+stop_watchdog
+if [ -e "$state/limit" ]; then
+  rm -rf "$state"
+  finish 6 "run limit reached ($((limit / 60)) minutes after the stack lease); the lease was released" "fail: run limit reached ($((limit / 60)) minutes after the lease)"
+fi
 if [ -e "$state/sso" ]; then
   rm -rf "$state"
   finish 4 "$(creds_msg) (it expired while the run waited for a stack)" "$creds_label"
