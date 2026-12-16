@@ -9,7 +9,7 @@ jobs:
   pth-sim:
     if: github.event_name == 'merge_group'
     runs-on: [self-hosted, pth-test]
-    timeout-minutes: 90
+    timeout-minutes: 175
     steps:
       - name: Require a tag
         env:

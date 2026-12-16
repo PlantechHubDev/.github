@@ -11,7 +11,7 @@ export PATH="$BIN:$PATH"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export AWS_LOG=$T/aws.log GH_LOG=$T/gh.log PT_LOG=$T/pt.log NPM_LOG=$T/npm.log STACK_LOG=$T/stack.log
 export PT_REF=$BIN/pt-ref PTH_STACK_LIB=$BIN/pth-stack GITHUB_STEP_SUMMARY=$T/summary.md
-unset FAKE_SSO FAKE_SSO_FROM FAKE_URI FAKE_TAGS FAKE_GH_EXIT FAKE_DEPLOYED_2 FAKE_TEST_EXIT FAKE_TEST_SLEEP FAKE_UP_EXIT FAKE_CI_EXIT FAKE_STACK_BUSY FAKE_STACK_REFUSE PT_EXIT PT_ERR
+unset PTH_SIM_RUN_LIMIT_SECONDS FAKE_STACK_LEASE_AFTER_WAIT FAKE_STACK_WAIT FAKE_SSO FAKE_SSO_FROM FAKE_URI FAKE_TAGS FAKE_GH_EXIT FAKE_DEPLOYED_2 FAKE_TEST_EXIT FAKE_TEST_SLEEP FAKE_UP_EXIT FAKE_CI_EXIT FAKE_STACK_BUSY FAKE_STACK_REFUSE PT_EXIT PT_ERR
 unset PTH_STACK PTH_STACK_LOCK DEV PTH_PORTAL_IMAGE PTH_PORTAL_BUILD PTH_ECS_SERVICE PTH_PORTAL_REF
 
 # The runner env (set in the pth-test runner's environment; placeholders here). PTH_PT_DIR is a
@@ -219,6 +219,31 @@ if [ "$code" != 0 ]; then pass "SIGTERM: exits non-zero"; else fail "SIGTERM: ex
 logs "SIGTERM: stack released" "$STACK_LOG" "released"
 logs "SIGTERM: env:down ran" "$NPM_LOG" "run env:down"
 last "SIGTERM: RESULT is the last line" "RESULT 143"
+has "SIGTERM: says it was testing" "cancelled (job cancel or timeout) while testing"
+# A cancel or timeout during the wait for a stack says so.
+: > "$NPM_LOG"; : > "$STACK_LOG"; : > "$GITHUB_STEP_SUMMARY"
+FAKE_STACK_BUSY=1 FAKE_STACK_WAIT=30 bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" > "$T/term.out" 2>&1 & spid=$!
+for _ in $(seq 100); do grep -qF 'take' "$STACK_LOG" && break; sleep 0.1; done
+kill -TERM "$spid"; wait "$spid"; code=$?; out=$(cat "$T/term.out")
+if [ "$code" != 0 ]; then pass "SIGTERM while waiting: exits non-zero"; else fail "SIGTERM while waiting: exits non-zero" "exit 0; output: $out"; fi
+has "SIGTERM while waiting: says it was waiting" "cancelled (job cancel or timeout) while waiting for a pth-test stack"
+nologs "SIGTERM while waiting: env:up never ran" "$NPM_LOG" "env:up"
+
+# --- the run limit (.github#62): counted from the stack lease, not from job start
+PTH_SIM_RUN_LIMIT_SECONDS=2 FAKE_TEST_SLEEP=30 run "run limit: a run past the limit exits 6" 6 $SVC "$Q" "$QSHA"
+has "run limit: says the limit was reached while testing" "run limit reached: 0 minutes after the stack lease; stopping the run while testing"
+logs "run limit: stack released" "$STACK_LOG" "released"
+logs "run limit: env:down ran" "$NPM_LOG" "run env:down"
+logs "run limit: summary says so" "$GITHUB_STEP_SUMMARY" "run limit reached"
+last "run limit: RESULT 6 is the last line" "RESULT 6"
+PTH_SIM_RUN_LIMIT_SECONDS=2 FAKE_STACK_BUSY=1 FAKE_STACK_LEASE_AFTER_WAIT=1 FAKE_STACK_WAIT=4 run "run limit: the wait for a stack does not count" 0 $SVC "$Q" "$QSHA"
+has "run limit: says it leased after waiting" "leased pth-test stack"
+last "run limit: wait then pass, RESULT 0 is the last line" "RESULT 0"
+run "run limit: default limit, a normal run passes" 0 $SVC "$Q" "$QSHA"
+has "run limit: default is 150 minutes" "run limit 150 minutes from now"
+PTH_SIM_RUN_LIMIT_SECONDS=0 run "run limit: zero is a usage error" 64 $SVC "$Q" "$QSHA"
+PTH_SIM_RUN_LIMIT_SECONDS=abc run "run limit: not a number is a usage error" 64 $SVC "$Q" "$QSHA"
+has "run limit: usage error names the variable" "PTH_SIM_RUN_LIMIT_SECONDS"
 # --- role credentials (PTH_AWS_AUTH=env, .github#46): pth-sim.yml's OIDC step exported a read-only
 # role's credentials. No SSO profile is needed or used, and platform-tests gets the same mode.
 ROLE=(PTH_AWS_AUTH=env AWS_ACCESS_KEY_ID=AKIAFAKEROLE AWS_SECRET_ACCESS_KEY=fake AWS_SESSION_TOKEN=fake)
