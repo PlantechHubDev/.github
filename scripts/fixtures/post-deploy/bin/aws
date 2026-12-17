@@ -8,6 +8,8 @@
 # FAKE_CHILD a child manifest digest of WANT_DIGEST (ecr batch-get-image answers an index with it).
 # FAKE_DESIRED / FAKE_RUNNING_COUNT the service's desiredCount / runningCount (default 1 each);
 # FAKE_NO_TASKS=1 makes list-tasks answer no RUNNING task.
+# FAKE_STOPPED=1 makes list-tasks STOPPED answer arn:task/c/t2, a task of the primary deployment that
+# started and crashed (describe-tasks answers it STOPPED, with startedAt and a runtimeId); default none.
 echo "$*" >> "${AWS_LOG:-/dev/null}"
 case "$1 $2" in
   "ecs describe-services")
@@ -18,8 +20,15 @@ case "$1 $2" in
       '{services: [{runningCount: $rc, desiredCount: $dc, taskDefinition: "arn:td/example:1",
       deployments: [{id: "ecs-svc/1", status: "PRIMARY", rolloutState: $r, taskDefinition: "arn:td/example:1"}]}]}' ;;
   "ecs list-tasks")
-    if [[ " $* " == *" RUNNING "* ]] && [ "${FAKE_NO_TASKS:-0}" != 1 ]; then echo '{"taskArns":["arn:task/c/t1"]}'; else echo '{"taskArns":[]}'; fi ;;
+    if [[ " $* " == *" RUNNING "* ]] && [ "${FAKE_NO_TASKS:-0}" != 1 ]; then echo '{"taskArns":["arn:task/c/t1"]}'
+    elif [[ " $* " == *" STOPPED "* ]] && [ "${FAKE_STOPPED:-0}" = 1 ]; then echo '{"taskArns":["arn:task/c/t2"]}'
+    else echo '{"taskArns":[]}'; fi ;;
   "ecs describe-tasks")
+    if [[ " $* " == *" arn:task/c/t2 "* ]]; then
+      jq -nc --arg d "${FAKE_DIGEST:-$WANT_DIGEST}" '{tasks: [{taskArn: "arn:task/c/t2", lastStatus: "STOPPED", startedBy: "ecs-svc/1",
+        startedAt: 1, containers: [{name: "app", imageDigest: $d, runtimeId: "r2"}]}]}'
+      exit 0
+    fi
     jq -nc --arg d "${FAKE_DIGEST:-$WANT_DIGEST}" '{tasks: [{taskArn: "arn:task/c/t1", startedBy: "ecs-svc/1",
       startedAt: 1, containers: [{name: "app", imageDigest: $d, runtimeId: "r1"}]}]}' ;;
   "ecs describe-task-definition")

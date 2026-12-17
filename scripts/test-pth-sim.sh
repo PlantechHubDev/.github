@@ -370,6 +370,9 @@ for s in ai-scenario-builder-service calc-service client-service integration-ser
   same "unchanged $s: env:up argv byte-identical" "$(upline)" "run env:up -- --portal --prod-fleet --image ${s%-service}=registry.example/$s@$Q"
   logs "unchanged $s: template-derived ECS name" "$AWS_LOG" "ecs list-tasks --cluster cluster-a --service-name svc-${s%-service}-ecs --desired-status RUNNING"
   logs "unchanged $s: env:up gets no PTH_MCP" "$NPM_ENV_LOG" "PTH_MCP=|"
+  same "unchanged $s: env:up and test environment lines exact" "$(cat "$NPM_ENV_LOG")" "$(printf '%s\n%s' \
+    "DOCKER_HOST=$PTH_DOCKER_HOST PTH_DEMO_DIR=$PTH_DEMO_DIR PTH_AWS_AUTH= AWS_PROFILE=$PTH_AWS_PROFILE KEY= PORTAL_REF=| PTH_MCP=|" \
+    "TEST PORTAL_REF=| TEST PTH_MCP=|")"
   nologs "unchanged $s: PTH_MCP never set" "$NPM_ENV_LOG" "PTH_MCP=1"
   nologs "unchanged $s: no describe-services read" "$AWS_LOG" "ecs describe-services"
   nologs "unchanged $s: no master tag lookup" "$AWS_LOG" "imageTag=master"

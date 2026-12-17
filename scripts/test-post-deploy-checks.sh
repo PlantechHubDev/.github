@@ -10,7 +10,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 WANT_DIGEST=sha256:$(printf 'a%.0s' $(seq 64))
 export AWS_LOG=$T/aws.log FAKE_STATE=$T/n WANT_DIGEST
 export PDC_ROLLOUT_POLL_SECONDS=1 PDC_ROLLOUT_WAIT_SECONDS=3
-unset FAKE_ROLLOUT_SEQ FAKE_DIGEST FAKE_ERRORS FAKE_ALARM FAKE_DESIRED FAKE_RUNNING_COUNT FAKE_NO_TASKS
+unset FAKE_ROLLOUT_SEQ FAKE_DIGEST FAKE_ERRORS FAKE_ALARM FAKE_DESIRED FAKE_RUNNING_COUNT FAKE_NO_TASKS FAKE_STOPPED
 status=0
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1: $2"; status=1; }
@@ -80,4 +80,10 @@ has "desiredOneNoTask: digest FAIL as before" "FAIL digest: no task of example-s
 has "desiredOneNoTask: deployment FAIL as before" "FAIL deployment: 0 of 1 desired tasks running"
 has "desiredOneNoTask: logs FAIL as before" "FAIL logs: no task of the primary deployment"
 FAKE_DESIRED=0 FAKE_RUNNING_COUNT=0 FAKE_NO_TASKS=1 FAKE_ALARM=prod-example-error-alarm run "desiredZeroNoTask: an alarm in ALARM still fails" 1
+# desired 0 and no RUNNING task, but a crashed STOPPED task of the primary deployment: its stream is still scanned.
+FAKE_DESIRED=0 FAKE_RUNNING_COUNT=0 FAKE_NO_TASKS=1 FAKE_STOPPED=1 FAKE_ERRORS=1 run "desiredZeroCrashedTask: ERROR in its stream fails" 1
+has "desiredZeroCrashedTask: logs FAIL" "FAIL logs: 1 ERROR line(s) in the new tasks' streams"
+if grep -q -- "--log-stream-names ecs/app/t2" "$AWS_LOG"; then pass "desiredZeroCrashedTask: the stopped task's stream is read"; else fail "desiredZeroCrashedTask: the stopped task's stream is read" "$(cat "$AWS_LOG")"; fi
+FAKE_DESIRED=0 FAKE_RUNNING_COUNT=0 FAKE_NO_TASKS=1 FAKE_STOPPED=1 run "desiredZeroCrashedTask: no ERROR passes" 0
+has "desiredZeroCrashedTask: logs scanned, not skipped" "PASS logs (no ERROR line in 1 new task stream(s)"
 exit $status
