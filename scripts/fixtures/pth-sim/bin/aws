@@ -10,6 +10,14 @@
 #   FAKE_TAGS                 space-separated tags on FAKE_DEPLOYED (default "master sha-1111111")
 #   FAKE_URI                  the repositoryUri describe-repositories returns (default registry.example/<repo>)
 # ecr describe-images on any other digest: ImageNotFoundException (exit 254).
+# First release mode (infrastructure-live#160); the defaults keep the answers as before:
+#   FAKE_NO_TASKS=1           list-tasks answers no RUNNING task
+#   FAKE_DESIRED              the desiredCount ecs describe-services answers (default 1)
+#   FAKE_DESCRIBE_FAIL=1|sso  describe-services fails: AccessDenied (exit 254) or an expired SSO token (exit 255)
+#   FAKE_SERVICE_MISSING=1    describe-services answers no service, a MISSING failure (exit 0)
+#   FAKE_MASTER               the digest of <repo>:master (ecr describe-images --image-ids imageTag=master);
+#                             unset: ImageNotFoundException, as for any tag
+#   FAKE_TAG_FAIL=1|sso       an ecr imageTag lookup fails: AccessDenied (exit 254) or an expired SSO token (exit 255)
 echo "$* [profile ${AWS_PROFILE:-}] [key ${AWS_ACCESS_KEY_ID:-}] [config ${AWS_CONFIG_FILE:-}]" >> "${AWS_LOG:-/dev/null}"
 # FAKE_SSO_FROM=sts|sts-missing: the session expires (or vanishes) from the first `sts` call on,
 # standing in for an SSO session that ran out while the run waited for a stack.
@@ -22,17 +30,18 @@ case "${FAKE_SSO:-}" in
   refused) echo "An error occurred (InvalidClientTokenId) when calling the ListTasks operation: The security token included in the request is invalid." >&2; exit 254 ;;
   missing) echo "Unable to locate credentials. You can configure credentials by running \"aws configure\"." >&2; exit 253 ;;
 esac
-repo=""; digest=""; prev=""
+repo=""; digest=""; tag=""; prev=""
 for a in "$@"; do
   case "$prev" in
     --repository-name | --repository-names) repo=$a ;;
-    --image-ids) digest=${a#imageDigest=} ;;
+    --image-ids) case $a in imageTag=*) tag=${a#imageTag=} ;; *) digest=${a#imageDigest=} ;; esac ;;
   esac
   prev=$a
 done
 case "$1 $2" in
   "ecs list-tasks")
-    if [ -n "${FAKE_DEPLOYED_2:-}" ]; then echo '{"taskArns":["arn:task/1","arn:task/2"]}'
+    if [ "${FAKE_NO_TASKS:-0}" = 1 ]; then echo '{"taskArns":[]}'
+    elif [ -n "${FAKE_DEPLOYED_2:-}" ]; then echo '{"taskArns":["arn:task/1","arn:task/2"]}'
     else echo '{"taskArns":["arn:task/1"]}'; fi ;;
   "ecs describe-tasks")
     svc=${FAKE_SERVICE:-example-service}
@@ -41,13 +50,31 @@ case "$1 $2" in
       t2="{\"taskArn\":\"arn:task/2\",\"lastStatus\":\"RUNNING\",\"containers\":[{\"name\":\"app\",\"image\":\"registry.example/$svc:master\",\"imageDigest\":\"$FAKE_DEPLOYED_2\"}]}"
       echo "{\"tasks\":[$t1,$t2]}"
     else echo "{\"tasks\":[$t1]}"; fi ;;
+  "ecs describe-services")
+    case "${FAKE_DESCRIBE_FAIL:-}" in
+      1) echo "An error occurred (AccessDeniedException) when calling the DescribeServices operation: not allowed" >&2; exit 254 ;;
+      sso) echo "Error when retrieving token from sso: Token has expired and refresh failed" >&2; exit 255 ;;
+    esac
+    if [ "${FAKE_SERVICE_MISSING:-0}" = 1 ]; then echo '{"services":[],"failures":[{"arn":"arn:svc/x","reason":"MISSING"}]}'
+    else jq -nc --argjson d "${FAKE_DESIRED:-1}" '{services: [{serviceName: "x", desiredCount: $d, runningCount: 0}], failures: []}'; fi ;;
   "ecr describe-repositories")
     uri=${FAKE_URI-registry.example/$repo}
     jq -nc --arg r "$repo" --arg u "$uri" '{repositories: [{repositoryName: $r, repositoryUri: $u}]}' ;;
   "sts get-caller-identity")
     echo '{"UserId":"x","Account":"123456789","Arn":"arn:aws:sts::123456789:assumed-role/x/y"}' ;;
   "ecr describe-images")
-    if [ -n "$digest" ] && [ "$digest" = "${FAKE_DEPLOYED:-}" ]; then
+    if [ -n "$tag" ]; then
+      case "${FAKE_TAG_FAIL:-}" in
+        1) echo "An error occurred (AccessDeniedException) when calling the DescribeImages operation: not allowed" >&2; exit 254 ;;
+        sso) echo "Error when retrieving token from sso: Token has expired and refresh failed" >&2; exit 255 ;;
+      esac
+      if [ "$tag" = master ] && [ -n "${FAKE_MASTER:-}" ]; then
+        echo "{\"imageDetails\":[{\"repositoryName\":\"$repo\",\"imageDigest\":\"$FAKE_MASTER\",\"imageTags\":[\"master\"]}]}"
+      else
+        echo "An error occurred (ImageNotFoundException) when calling the DescribeImages operation: The image with imageId {imageTag:'$tag'} does not exist within the repository with name '$repo'" >&2
+        exit 254
+      fi
+    elif [ -n "$digest" ] && [ "$digest" = "${FAKE_DEPLOYED:-}" ]; then
       tags=$(printf '%s' "${FAKE_TAGS-master sha-1111111}" | jq -Rc 'split(" ") | map(select(. != ""))')
       echo "{\"imageDetails\":[{\"repositoryName\":\"$repo\",\"imageDigest\":\"$digest\",\"imageTags\":$tags}]}"
     elif [ -n "$digest" ] && [ "$digest" = "${FAKE_QUEUE:-}" ]; then

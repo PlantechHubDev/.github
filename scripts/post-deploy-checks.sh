@@ -21,7 +21,9 @@
 #               manifests of <digest> when it is an image index (ECS can record the platform
 #               manifest of a multi-arch image). The index is read only on a mismatch, with
 #               aws ecr batch-get-image in the repository of the service container's image. At
-#               least one task must run.
+#               least one task must run, except when the service's desiredCount is 0 and no task
+#               runs (a service scaled to zero, e.g. before its first release): then it passes
+#               with "no task to check: desired count 0".
 #   deployment  the PRIMARY deployment's rolloutState is COMPLETED, and the service's
 #               runningCount equals its desiredCount. ECS can report IN_PROGRESS for a few
 #               seconds after the service is stable (.github#50), so while it is IN_PROGRESS the
@@ -33,7 +35,8 @@
 #               (crash-replaced during the rollout; a stopped task that never started, with no
 #               startedAt or no container runtimeId, has no stream and is skipped), named by the
 #               awslogs convention
-#               <awslogs-stream-prefix>/<container name>/<task id>, 100 streams per call
+#               <awslogs-stream-prefix>/<container name>/<task id>, 100 streams per call. With
+#               desiredCount 0, no running task and no such stream, it passes the same way as digest.
 #   alarms      at least one CloudWatch alarm's name starts with <alarm-prefix> (else exit 2), and
 #               none of them is in state ALARM; the same again for <alarm-prefix-2> when it is set
 #
@@ -132,7 +135,13 @@ wrong_tasks() {
     | select(($ds | length) == 0 or any($ds[]; . as $d | $ok | index($d) | not))
     | "\(.taskArn | split("/") | last) runs \($ds | join(",") | if . == "" then "no service container" else . end)"' <<<"$tasks"
 }
-if [ "$ntasks" -eq 0 ]; then
+# A service scaled to zero (desiredCount 0, e.g. before its first release, infrastructure-live#160)
+# runs no task, so there is nothing to check; with any task desired, none running is a failure.
+desired=$(jq -r '.services[0].desiredCount // "unknown"' <<<"$svc")
+idle=0; [ "$ntasks" -eq 0 ] && [ "$desired" = 0 ] && idle=1  # a missing desiredCount is not 0
+if [ "$idle" = 1 ]; then
+  ok "digest (no task to check: desired count 0)"
+elif [ "$ntasks" -eq 0 ]; then
   bad digest "no task of $service is running"
 else
   allowed=$(jq -n -c --arg d "$digest" '[$d]')
@@ -167,7 +176,9 @@ while IFS= read -r s; do [ -z "$s" ] || streams+=("$s"); done < <(
   jq -r -s --arg p "$pid" '[.[0].tasks[], (.[1].tasks[] | select(.startedAt != null and any(.containers[]?; .runtimeId != null)))
       | select(.startedBy == $p) | .taskArn | split("/") | last] | unique | .[]' <<<"$tasks$stopped" |
   while IFS= read -r t; do awk -v t="$t" '{ print $2 "/" $1 "/" t }' <<<"$mine"; done)
-if [ "${#streams[@]}" -eq 0 ]; then
+if [ "${#streams[@]}" -eq 0 ] && [ "$idle" = 1 ]; then
+  ok "logs (no task to check: desired count 0)"
+elif [ "${#streams[@]}" -eq 0 ]; then
   bad logs "no task of the primary deployment ${pid:-?} is running, so there is no log stream to check"
 else
   n=0 first=""

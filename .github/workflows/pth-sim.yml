@@ -28,6 +28,8 @@
 # the running prod digest from ECS and resolves it to a commit (scripts/deployed-sha.sh), picks
 # the platform-tests commit with pt-ref --release <deployed>..<queue commit>, leases a pth-test
 # stack and runs env:up --prod-fleet --image <short>=<registry>/<service>@<digest>, then npm test.
+# A service never released (desired count 0, no RUNNING task, no :master in ECR) runs in first
+# release mode: no deployed commit, platform-tests from pt-ref <service> master (see pth-sim.sh).
 # (Portal mode: see above.) Exit codes: 0 pass, 1 simulation failed, 2 resolver/setup error, 3 more than one paired
 # platform-tests change (split the release), 4 AWS SSO expired (run aws sso login), 5 queue entry
 # gone (the queue dropped it while the job waited), 6 run limit reached, 64 usage.

@@ -6,16 +6,19 @@
 # (describe-alarms answers prod-example-error-alarm and prod-web-example-js-errors, OK unless named
 # by FAKE_ALARM, filtered by --alarm-name-prefix);
 # FAKE_CHILD a child manifest digest of WANT_DIGEST (ecr batch-get-image answers an index with it).
+# FAKE_DESIRED / FAKE_RUNNING_COUNT the service's desiredCount / runningCount (default 1 each);
+# FAKE_NO_TASKS=1 makes list-tasks answer no RUNNING task.
 echo "$*" >> "${AWS_LOG:-/dev/null}"
 case "$1 $2" in
   "ecs describe-services")
     n=$(cat "$FAKE_STATE" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$FAKE_STATE"
     IFS=, read -r -a seq <<<"${FAKE_ROLLOUT_SEQ:-COMPLETED}"
     i=$((n - 1)); [ "$i" -lt "${#seq[@]}" ] || i=$((${#seq[@]} - 1))
-    jq -nc --arg r "${seq[$i]}" '{services: [{runningCount: 1, desiredCount: 1, taskDefinition: "arn:td/example:1",
+    jq -nc --arg r "${seq[$i]}" --argjson rc "${FAKE_RUNNING_COUNT:-1}" --argjson dc "${FAKE_DESIRED:-1}" \
+      '{services: [{runningCount: $rc, desiredCount: $dc, taskDefinition: "arn:td/example:1",
       deployments: [{id: "ecs-svc/1", status: "PRIMARY", rolloutState: $r, taskDefinition: "arn:td/example:1"}]}]}' ;;
   "ecs list-tasks")
-    if [[ " $* " == *" RUNNING "* ]]; then echo '{"taskArns":["arn:task/c/t1"]}'; else echo '{"taskArns":[]}'; fi ;;
+    if [[ " $* " == *" RUNNING "* ]] && [ "${FAKE_NO_TASKS:-0}" != 1 ]; then echo '{"taskArns":["arn:task/c/t1"]}'; else echo '{"taskArns":[]}'; fi ;;
   "ecs describe-tasks")
     jq -nc --arg d "${FAKE_DIGEST:-$WANT_DIGEST}" '{tasks: [{taskArn: "arn:task/c/t1", startedBy: "ecs-svc/1",
       startedAt: 1, containers: [{name: "app", imageDigest: $d, runtimeId: "r1"}]}]}' ;;
