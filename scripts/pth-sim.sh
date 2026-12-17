@@ -31,6 +31,20 @@
 #                    image itself, for a portal image built to run on a stack
 # Outside portal mode PTH_PORTAL_IMAGE is unset or false and PTH_PORTAL_BUILD MUST be unset (exit 64).
 #
+# First release mode (infrastructure-live#160): a service that has never been released has no
+# RUNNING task and no commit in prod to compare with. Step 2 takes this mode only when all three
+# hold, each read-only: (a) the prod ECS service's desiredCount is 0 (ecs describe-services), (b) it
+# has no RUNNING task, (c) <service>'s ECR repository has no master tag (ecr-existing-digest.sh).
+# It then prints "FIRST RELEASE MODE" and why (stdout and $GITHUB_STEP_SUMMARY), skips the running
+# digest and step 3, and takes the platform-tests commit from `pt-ref <service> master` (platform-tests
+# master; any pt-ref error is exit 2, no fallback). Everything else runs as in a normal run. Any
+# one of (a)-(c) false or unknown keeps the "no RUNNING task" resolver error (exit 2); an AWS read
+# error there is exit 4 for credentials, else 2.
+#
+# MCP mode: for the service named exactly mcp-service (normal and first release runs), env:up gets
+# --seed mcp-debts and env:up and npm test get PTH_MCP=1 (platform-tests lib/mcp-stack.ts); its
+# --image mcp=<uri>@<digest> comes from the usual <short> name. Every other service is unchanged.
+#
 # PTH_AWS_AUTH=env (.github#46, set by pth-sim.yml when the caller passes aws-role-arn): the AWS
 # credentials are the read-only pth-sim role's, exported by the workflow's OIDC step. They are
 # used as they are, no profile or file on disk can stand in for them, and platform-tests gets the
@@ -46,9 +60,11 @@
 #   2. Read the digest prod is RUNNING for <service> the way platform-tests --prod-fleet does
 #      (ECS service PTH_ECS_SERVICE_TEMPLATE in PTH_ECS_CLUSTER), and check that <digest> is an
 #      image in <service>'s ECR repository. Read-only, through the runner's SSO profile
-#      (PTH_AWS_PROFILE). An expired session stops here, before npm or the stack lock.
-#   3. deployed-sha.sh: running digest -> the commit prod runs.
-#   4. pt-ref <service> --release <deployed>..<queue-sha>: the platform-tests commit. More than one
+#      (PTH_AWS_PROFILE). An expired session stops here, before npm or the stack lock. No RUNNING
+#      task is exit 2 unless first release mode (above) holds.
+#   3. deployed-sha.sh: running digest -> the commit prod runs (skipped in first release mode).
+#   4. pt-ref <service> --release <deployed>..<queue-sha>: the platform-tests commit (first release
+#      mode: pt-ref <service> master). More than one
 #      paired platform-tests PR in the range ("split the release") is exit 3; any other pt-ref
 #      error is exit 2, never a fallback to master.
 #   5. The handbook's pt-verify block (engineering-handbook testing.md, <!-- cmd:pt-verify -->),
@@ -69,7 +85,7 @@
 #      platform-tests commit, result).
 #
 # Exit: 0 pass; 1 simulation failed (env:up or tests); 2 resolver or setup error (ECS, ECR,
-# deployed sha, pt-ref, stack lease, worktree or npm ci); 3 more than one paired platform-tests
+# deployed sha, pt-ref, stack lease, worktree or npm ci; no RUNNING task outside first release mode); 3 more than one paired platform-tests
 # change; 4 AWS credentials unavailable (SSO expired, or the role's credentials missing or refused); 5 queue entry gone (its merge-queue branch no longer exists); 6 run
 # limit reached (PTH_SIM_RUN_LIMIT_SECONDS after the stack lease); 64 usage. Prints "RESULT <rc>" last.
 set -uo pipefail
@@ -192,17 +208,38 @@ ecs=${PTH_ECS_SERVICE_TEMPLATE//\{short\}/$short}
 [ -z "${PTH_ECS_SERVICE:-}" ] || ecs=$PTH_ECS_SERVICE
 awsj ecs list-tasks --cluster "$PTH_ECS_CLUSTER" --service-name "$ecs" --desired-status RUNNING
 arns=$(jq -r '.taskArns[]?' <<<"$J")
-[ -n "$arns" ] || finish 2 "no RUNNING task for $ecs" "resolver error"
-# shellcheck disable=SC2086  # one argument per task ARN
-awsj ecs describe-tasks --cluster "$PTH_ECS_CLUSTER" --tasks $arns
-running=$(jq -r --arg suf "/$svc" '.tasks[] | select(.lastStatus == "RUNNING") | .containers[]?
-      | select((.image // "") | sub("[@:].*$"; "") | endswith($suf)) | .imageDigest // ""' <<<"$J" | sort -u)
-case $(printf '%s' "$running" | grep -c .) in
-  0) finish 2 "no running $svc container with an image digest in $ecs" "resolver error" ;;
-  1) ;;
-  *) finish 2 "$ecs runs different digests ($(printf '%s' "$running" | tr '\n' ' ')): deployment in progress? re-run when it settles" "resolver error" ;;
-esac
-[[ $running =~ ^sha256:[0-9a-f]{64}$ ]] || finish 2 "$ecs reports a malformed digest '$running'" "resolver error"
+first=0
+if [ -z "$arns" ]; then
+  # First release mode (infrastructure-live#160): no RUNNING task is a resolver error unless the
+  # service has never been released. All three are read here, and any one false or unreadable keeps
+  # the error: (a) desiredCount 0, (b) no RUNNING task (above), (c) no :master image in ECR.
+  awsj ecs describe-services --cluster "$PTH_ECS_CLUSTER" --services "$ecs"
+  desired=$(jq -r 'if (.services | length) == 1 and ((.failures // []) | length) == 0
+                   then .services[0].desiredCount // "" else "" end' <<<"$J" 2>/dev/null)
+  [ "$desired" = 0 ] || finish 2 "no RUNNING task for $ecs" "resolver error"
+  master=$(bash "$HERE/ecr-existing-digest.sh" "$svc" master 2>"$err"); rc=$?
+  if [ $rc -ne 0 ]; then
+    grep -Eqi -- "$SSO_ERRORS" "$err" && finish 4 "$(creds_msg) ($(head -n 1 "$err"))" "$creds_label"
+    finish 2 "cannot look up $svc:master in ECR (ecr-existing-digest.sh exit $rc): $(head -n 1 "$err")" "resolver error"
+  fi
+  [ -z "$master" ] || finish 2 "no RUNNING task for $ecs" "resolver error"
+  first=1
+  why="FIRST RELEASE MODE: $ecs has desired count 0, no RUNNING task and $svc has no :master image in ECR; platform-tests from master, no deployed commit"
+  echo "pth-sim: $why"
+  [ -z "${GITHUB_STEP_SUMMARY:-}" ] || printf '%s\n\n' "**$why**" >>"$GITHUB_STEP_SUMMARY"
+  deployed="none (first release)"
+else
+  # shellcheck disable=SC2086  # one argument per task ARN
+  awsj ecs describe-tasks --cluster "$PTH_ECS_CLUSTER" --tasks $arns
+  running=$(jq -r --arg suf "/$svc" '.tasks[] | select(.lastStatus == "RUNNING") | .containers[]?
+        | select((.image // "") | sub("[@:].*$"; "") | endswith($suf)) | .imageDigest // ""' <<<"$J" | sort -u)
+  case $(printf '%s' "$running" | grep -c .) in
+    0) finish 2 "no running $svc container with an image digest in $ecs" "resolver error" ;;
+    1) ;;
+    *) finish 2 "$ecs runs different digests ($(printf '%s' "$running" | tr '\n' ' ')): deployment in progress? re-run when it settles" "resolver error" ;;
+  esac
+  [[ $running =~ ^sha256:[0-9a-f]{64}$ ]] || finish 2 "$ecs reports a malformed digest '$running'" "resolver error"
+fi
 
 aws ecr describe-images --repository-name "$svc" --image-ids "imageDigest=$digest" --output json >/dev/null 2>"$err" \
   || { grep -Eqi -- "$SSO_ERRORS" "$err" && finish 4 "$(creds_msg)" "$creds_label"
@@ -211,16 +248,23 @@ awsj ecr describe-repositories --repository-names "$svc"
 uri=$(jq -r '.repositories[0].repositoryUri // empty' <<<"$J")
 [[ $uri =~ ^[a-z0-9.-]+/[a-z0-9._-]+$ ]] || finish 2 "ECR repository URI for $svc is missing or malformed (got '$uri')" "resolver error"
 
-# --- 3. the commit prod runs
-deployed=$(bash "$HERE/deployed-sha.sh" "$svc" "$running"); rc=$?
-case $rc in
-  0) ;;
-  4) finish 4 "$(creds_msg)" "$creds_label" ;;
-  *) finish 2 "cannot resolve the commit of the running digest $running (deployed-sha.sh exit $rc)" "resolver error" ;;
-esac
+# --- 3. the commit prod runs (none in first release mode)
+if [ "$first" = 0 ]; then
+  deployed=$(bash "$HERE/deployed-sha.sh" "$svc" "$running"); rc=$?
+  case $rc in
+    0) ;;
+    4) finish 4 "$(creds_msg)" "$creds_label" ;;
+    *) finish 2 "cannot resolve the commit of the running digest $running (deployed-sha.sh exit $rc)" "resolver error" ;;
+  esac
+fi
 
-# --- 4. the platform-tests commit for the release range
-ptref=$("$PT_REF" "$svc" --release "$deployed..$queue" 2>"$err"); rc=$?
+# --- 4. the platform-tests commit for the release range; in first release mode there is no
+# range, so pt-ref's <repo> <branch> form with master (no issue number: platform-tests master)
+if [ "$first" = 1 ]; then
+  ptref=$("$PT_REF" "$svc" master 2>"$err"); rc=$?
+else
+  ptref=$("$PT_REF" "$svc" --release "$deployed..$queue" 2>"$err"); rc=$?
+fi
 if [ $rc -ne 0 ]; then
   if [ $rc -eq 2 ] && grep -q 'split the release' "$err"; then
     finish 3 "more than one paired platform-tests change between prod and the queue commit; ship them in separate queue entries: $(cat "$err")" "more than one paired platform-tests change"
@@ -262,6 +306,8 @@ git -C "${PTH_PT_DIR}" fetch -q origin && { [ -e "$PT/.git" ] || git -C "${PTH_P
   git -C "$PT" checkout -q --detach "$ptsha" && cd "$PT" && npm ci --no-audit --no-fund || exit 1
 : > "$state/ran"
 if [ "$portal" = 0 ]; then up_args=(--portal --prod-fleet --image "${short}=${uri}@${digest}")
+  # MCP mode (platform-tests lib/mcp-stack.ts): the mcp-service overlay needs PTH_MCP=1 and its seed.
+  if [ "$svc" = mcp-service ]; then up_args+=(--seed mcp-debts); export PTH_MCP=1; fi
 elif [ "$portal_build" = image ]; then up_args=(--portal-image "${uri}@${digest}" --prod-fleet)
 else up_args=(--portal --prod-fleet); export PTH_PORTAL_REF="origin/$qbranch"; fi
 pth_stack_phase env_up; up=1; npm run env:up -- "${up_args[@]}" && { pth_stack_phase tests; npm test -- --allow-non-master; }; rc=$?

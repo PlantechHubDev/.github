@@ -13,6 +13,7 @@ export AWS_LOG=$T/aws.log GH_LOG=$T/gh.log PT_LOG=$T/pt.log NPM_LOG=$T/npm.log S
 export PT_REF=$BIN/pt-ref PTH_STACK_LIB=$BIN/pth-stack GITHUB_STEP_SUMMARY=$T/summary.md
 unset FAKE_DOWN_SLEEP PTH_SIM_RUN_LIMIT_SECONDS FAKE_STACK_LEASE_AFTER_WAIT FAKE_STACK_WAIT FAKE_SSO FAKE_SSO_FROM FAKE_URI FAKE_TAGS FAKE_GH_EXIT FAKE_DEPLOYED_2 FAKE_TEST_EXIT FAKE_TEST_SLEEP FAKE_UP_EXIT FAKE_CI_EXIT FAKE_STACK_BUSY FAKE_STACK_REFUSE PT_EXIT PT_ERR
 unset PTH_STACK PTH_STACK_LOCK DEV PTH_PORTAL_IMAGE PTH_PORTAL_BUILD PTH_ECS_SERVICE PTH_PORTAL_REF
+unset FAKE_NO_TASKS FAKE_DESIRED FAKE_DESCRIBE_FAIL FAKE_SERVICE_MISSING FAKE_MASTER FAKE_TAG_FAIL PTH_MCP FAKE_SERVICE
 
 # The runner env (set in the pth-test runner's environment; placeholders here). PTH_PT_DIR is a
 # clone of a local platform-tests "origin"; pt-ref names its commit.
@@ -359,5 +360,104 @@ for off in false ""; do
   logs "portalModeOffUnchanged ('$off'): no PTH_PORTAL_REF" "$NPM_ENV_LOG" "PORTAL_REF=|"
   PTH_PORTAL_IMAGE=$off run "portalModeOffUnchanged ('$off'): non-service name still exits 64" 64 "$POR" "$Q" "$QSHA"
 done
+
+# --- env:up per service (infrastructure-live#160). upline: the env:up argv from NPM_LOG.
+upline() { sed -n 's/^.* | \(run env:up.*\)$/\1/p' "$NPM_LOG"; }
+same() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1" "got '$2' want '$3'"; fi; }
+# The running services: env:up argv and environment exactly as before (no MCP mode, no first release).
+for s in ai-scenario-builder-service calc-service client-service integration-service orchestration-service setting-service; do
+  FAKE_SERVICE=$s GITHUB_REPOSITORY=PlantechHubDev/$s run "unchanged $s: exits 0" 0 $s "$Q" "$QSHA"
+  same "unchanged $s: env:up argv byte-identical" "$(upline)" "run env:up -- --portal --prod-fleet --image ${s%-service}=registry.example/$s@$Q"
+  logs "unchanged $s: template-derived ECS name" "$AWS_LOG" "ecs list-tasks --cluster cluster-a --service-name svc-${s%-service}-ecs --desired-status RUNNING"
+  logs "unchanged $s: env:up gets no PTH_MCP" "$NPM_ENV_LOG" "PTH_MCP=|"
+  same "unchanged $s: env:up and test environment lines exact" "$(cat "$NPM_ENV_LOG")" "$(printf '%s\n%s' \
+    "DOCKER_HOST=$PTH_DOCKER_HOST PTH_DEMO_DIR=$PTH_DEMO_DIR PTH_AWS_AUTH= AWS_PROFILE=$PTH_AWS_PROFILE KEY= PORTAL_REF=| PTH_MCP=|" \
+    "TEST PORTAL_REF=| TEST PTH_MCP=|")"
+  nologs "unchanged $s: PTH_MCP never set" "$NPM_ENV_LOG" "PTH_MCP=1"
+  nologs "unchanged $s: no describe-services read" "$AWS_LOG" "ecs describe-services"
+  nologs "unchanged $s: no master tag lookup" "$AWS_LOG" "imageTag=master"
+  if [[ $out == *"FIRST RELEASE MODE"* ]]; then fail "unchanged $s: no FIRST RELEASE MODE" "$out"; else pass "unchanged $s: no FIRST RELEASE MODE"; fi
+  logs "unchanged $s: pt-ref in release mode" "$PT_LOG" "$s --release $DEPLOYED..$QSHA"
+done
+
+# MCP mode: mcp-service with a RUNNING task (the normal path) gets the MCP seed and PTH_MCP=1.
+MCP=mcp-service
+mcp() { FAKE_SERVICE=$MCP GITHUB_REPOSITORY=PlantechHubDev/$MCP "$@"; }
+mcp run "mcpNormal: exits 0" 0 $MCP "$Q" "$QSHA"
+same "mcpNormal: env:up gets --seed mcp-debts" "$(upline)" "run env:up -- --portal --prod-fleet --image mcp=registry.example/$MCP@$Q --seed mcp-debts"
+logs "mcpNormal: env:up gets PTH_MCP=1" "$NPM_ENV_LOG" "PTH_MCP=1|"
+logs "mcpNormal: npm test gets PTH_MCP=1" "$NPM_ENV_LOG" "TEST PTH_MCP=1|"
+logs "mcpNormal: pt-ref in release mode" "$PT_LOG" "$MCP --release $DEPLOYED..$QSHA"
+if [[ $out == *"FIRST RELEASE MODE"* ]]; then fail "mcpNormal: no FIRST RELEASE MODE" "$out"; else pass "mcpNormal: no FIRST RELEASE MODE"; fi
+nologs "mcpNormal: no describe-services read" "$AWS_LOG" "ecs describe-services"
+
+# --- first release mode: desired 0, no RUNNING task, no :master in ECR
+first() { FAKE_NO_TASKS=1 FAKE_DESIRED=0 "$@"; }
+first mcp run "firstRelease: exits 0" 0 $MCP "$Q" "$QSHA"
+last "firstRelease: RESULT 0 is the last line" "RESULT 0"
+has "firstRelease: says FIRST RELEASE MODE" "FIRST RELEASE MODE"
+has "firstRelease: gives the reason" "desired count 0, no RUNNING task and $MCP has no :master image in ECR"
+logs "firstRelease: step summary says FIRST RELEASE MODE" "$GITHUB_STEP_SUMMARY" "FIRST RELEASE MODE"
+logs "firstRelease: desired count read" "$AWS_LOG" "ecs describe-services --cluster cluster-a --services svc-mcp-ecs"
+logs "firstRelease: master tag looked up" "$AWS_LOG" "ecr describe-images --repository-name $MCP --image-ids imageTag=master"
+nologs "firstRelease: no describe-tasks" "$AWS_LOG" "ecs describe-tasks"
+same "firstRelease: pt-ref <svc> master, no --release" "$(cat "$PT_LOG")" "$MCP master"
+nologs "firstRelease: deployed-sha not called (no commit lookup)" "$GH_LOG" "/commits/"
+logs "firstRelease: queue digest still checked" "$AWS_LOG" "ecr describe-images --repository-name $MCP --image-ids imageDigest=$Q"
+same "firstRelease: env:up argv (MCP mode)" "$(upline)" "run env:up -- --portal --prod-fleet --image mcp=registry.example/$MCP@$Q --seed mcp-debts"
+logs "firstRelease: env:up gets PTH_MCP=1" "$NPM_ENV_LOG" "PTH_MCP=1|"
+logs "firstRelease: full test ran" "$NPM_LOG" "test -- --allow-non-master"
+logs "firstRelease: stack released with 0" "$STACK_LOG" "released 0"
+logs "firstRelease: summary names the platform-tests commit" "$GITHUB_STEP_SUMMARY" "$PTSHA"
+logs "firstRelease: summary says no deployed commit" "$GITHUB_STEP_SUMMARY" "none (first release)"
+# A non-MCP service in first release mode: env:up exactly as for any service.
+first run "firstReleaseOther: exits 0" 0 $SVC "$Q" "$QSHA"
+has "firstReleaseOther: says FIRST RELEASE MODE" "FIRST RELEASE MODE"
+same "firstReleaseOther: env:up argv unchanged" "$(upline)" "run env:up -- --portal --prod-fleet --image example=registry.example/$SVC@$Q"
+nologs "firstReleaseOther: no PTH_MCP" "$NPM_ENV_LOG" "PTH_MCP=1"
+
+# Each guard fails closed: today's "no RUNNING task" resolver error, no npm.
+FAKE_NO_TASKS=1 run "guardA: no RUNNING task, desired 1 (default) exits 2" 2 $SVC "$Q" "$QSHA"
+has "guardA: today's message" "no RUNNING task for svc-example-ecs"
+FAKE_NO_TASKS=1 FAKE_DESIRED=1 mcp run "guardA: mcp-service, desired 1, exits 2" 2 $MCP "$Q" "$QSHA"
+has "guardA: mcp today's message" "no RUNNING task for svc-mcp-ecs"
+if [[ $out == *"FIRST RELEASE MODE"* ]]; then fail "guardA: no FIRST RELEASE MODE" "$out"; else pass "guardA: no FIRST RELEASE MODE"; fi
+nologs "guardA: master tag not needed" "$AWS_LOG" "imageTag=master"
+empty "guardA: no pt-ref call" "$PT_LOG"
+empty "guardA: no npm call" "$NPM_LOG"
+empty "guardA: no stack taken" "$STACK_LOG"
+last "guardA: RESULT 2 is the last line" "RESULT 2"
+FAKE_MASTER=$D first mcp run "guardC: :master exists, desired 0, no task exits 2" 2 $MCP "$Q" "$QSHA"
+has "guardC: today's message" "no RUNNING task for svc-mcp-ecs"
+if [[ $out == *"FIRST RELEASE MODE"* ]]; then fail "guardC: no FIRST RELEASE MODE" "$out"; else pass "guardC: no FIRST RELEASE MODE"; fi
+empty "guardC: no pt-ref call" "$PT_LOG"
+empty "guardC: no npm call" "$NPM_LOG"
+FAKE_SERVICE_MISSING=1 first mcp run "guardA: ECS service not found exits 2" 2 $MCP "$Q" "$QSHA"
+has "guardA: not found, today's message" "no RUNNING task for svc-mcp-ecs"
+empty "guardA: not found, no npm call" "$NPM_LOG"
+FAKE_DESCRIBE_FAIL=1 first mcp run "guardRead: describe-services error exits 2" 2 $MCP "$Q" "$QSHA"
+has "guardRead: describe-services error passes the reason on" "AccessDeniedException"
+empty "guardRead: describe-services error, no npm call" "$NPM_LOG"
+empty "guardRead: describe-services error, no pt-ref call" "$PT_LOG"
+FAKE_DESCRIBE_FAIL=sso first mcp run "guardRead: describe-services SSO expiry exits 4" 4 $MCP "$Q" "$QSHA"
+has "guardRead: SSO expiry, plain message" "SSO session expired: run aws sso login"
+empty "guardRead: SSO expiry, no npm call" "$NPM_LOG"
+FAKE_TAG_FAIL=1 first mcp run "guardRead: master tag lookup error exits 2" 2 $MCP "$Q" "$QSHA"
+has "guardRead: master tag lookup error says so" "cannot look up $MCP:master in ECR"
+empty "guardRead: master tag lookup error, no npm call" "$NPM_LOG"
+if [[ $out == *"FIRST RELEASE MODE"* ]]; then fail "guardRead: tag error, no FIRST RELEASE MODE" "$out"; else pass "guardRead: tag error, no FIRST RELEASE MODE"; fi
+FAKE_TAG_FAIL=sso first mcp run "guardRead: master tag lookup SSO expiry exits 4" 4 $MCP "$Q" "$QSHA"
+empty "guardRead: tag SSO expiry, no npm call" "$NPM_LOG"
+PT_EXIT=2 PT_ERR="pt-ref: cannot read platform-tests master head" first mcp run "firstReleasePtRefError: exits 2" 2 $MCP "$Q" "$QSHA"
+has "firstReleasePtRefError: no fallback" "no fallback to master"
+empty "firstReleasePtRefError: no npm call" "$NPM_LOG"
+empty "firstReleasePtRefError: no stack taken" "$STACK_LOG"
+last "firstReleasePtRefError: RESULT 2 is the last line" "RESULT 2"
+PT_EXIT=0 PT_OUT="" first mcp run "firstReleasePtRefEmpty: exits 2" 2 $MCP "$Q" "$QSHA"
+empty "firstReleasePtRefEmpty: no npm call" "$NPM_LOG"
+FAKE_QUEUE=sha256:$(printf 'f%.0s' $(seq 64)) first mcp run "firstReleaseQueueDigestUnknown: exits 2" 2 $MCP "$Q" "$QSHA"
+has "firstReleaseQueueDigestUnknown: ECR check still runs" "not an image in $MCP"
+roleenv FAKE_NO_TASKS=1 FAKE_DESIRED=0 FAKE_SERVICE=$MCP GITHUB_REPOSITORY=PlantechHubDev/$MCP bash "$HERE/pth-sim.sh" $MCP "$Q" "$QSHA" > "$T/role.out" 2>&1; code=$?
+same "firstReleaseRole: role credentials, exits 0" "$code" 0
 
 exit $status
