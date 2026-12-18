@@ -463,10 +463,18 @@ same "firstReleaseRole: role credentials, exits 0" "$code" 0
 # --- PTH_GH_TOKEN_CMD (K3): a command printing a GitHub token; every gh call gets it as GH_TOKEN
 export GH_ENV_LOG=$T/gh-env.log
 unset GH_TOKEN PTH_GH_TOKEN_CMD
-PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd: set, run passes" 0 $SVC "$Q" "$QSHA"
+GITHUB_ACTIONS="" PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd: set, run passes" 0 $SVC "$Q" "$QSHA"
 logs "tokenCmd: gh calls get GH_TOKEN=t0k" "$GH_ENV_LOG" "GH_TOKEN=t0k"
 nologs "tokenCmd: no gh call without the token" "$GH_ENV_LOG" "GH_TOKEN=unset"
 if [[ $out == *t0k* ]] || grep -q t0k "$GITHUB_STEP_SUMMARY"; then fail "tokenCmd: token never in output or summary" "$out"; else pass "tokenCmd: token never in output or summary"; fi
+: > "$GH_ENV_LOG"
+# In Actions the script prints one ::add-mask::<token> line (the runner consumes and hides it);
+# that is the only line with the token, and the summary never has it.
+GITHUB_ACTIONS=true PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd: in Actions, run passes" 0 $SVC "$Q" "$QSHA"
+if [ "$(printf '%s\n' "$out" | grep -c t0k)" = 1 ] && [ "$(printf '%s\n' "$out" | grep t0k)" = "::add-mask::t0k" ]; then pass "tokenCmd: in Actions, only line with the token is ::add-mask::<token>"; else fail "tokenCmd: in Actions, only line with the token is ::add-mask::<token>" "$out"; fi
+if grep -q t0k "$GITHUB_STEP_SUMMARY"; then fail "tokenCmd: in Actions, token not in the summary" "$(cat "$GITHUB_STEP_SUMMARY")"; else pass "tokenCmd: in Actions, token not in the summary"; fi
+GITHUB_ACTIONS="" PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd: outside Actions, no mask line" 0 $SVC "$Q" "$QSHA"
+if [[ $out == *add-mask* ]]; then fail "tokenCmd: outside Actions, no mask line" "$out"; else pass "tokenCmd: outside Actions, no mask line text"; fi
 : > "$GH_ENV_LOG"
 PTH_GH_TOKEN_CMD="echo boom-secret-t0k >&2; exit 1" run "tokenCmd: failing command exits 2" 2 $SVC "$Q" "$QSHA"
 has "tokenCmd: failing command says so" "token command failed"
@@ -490,7 +498,7 @@ unset GH_ENV_LOG
 # reads GH_TOKEN when git calls it; the token value is never in the config.
 export GIT_ENV_LOG=$T/git-env.log
 : > "$GIT_ENV_LOG"
-PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd git: set, run passes" 0 $SVC "$Q" "$QSHA"
+GITHUB_ACTIONS="" PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd git: set, run passes" 0 $SVC "$Q" "$QSHA"
 logs "tokenCmd git: credential helper key set" "$GIT_ENV_LOG" "=credential.https://github.com.helper"
 logs "tokenCmd git: helper reads GH_TOKEN at call time" "$GIT_ENV_LOG" 'GH_TOKEN'
 nologs "tokenCmd git: token value not in the git config" "$GIT_ENV_LOG" "t0k"
