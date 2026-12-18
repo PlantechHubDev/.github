@@ -12,11 +12,16 @@
 # fail only the MCP phase's env:up. `npm run test:mcp ...` logs "MCP PTH_MCP=<PTH_MCP>|" to $NPM_ENV_LOG and exits
 # $FAKE_MCP_EXIT (default 0), or with FAKE_MCP_SLEEP set becomes `sleep $FAKE_MCP_SLEEP`.
 echo "$PWD | $*" >> "${NPM_LOG:?}"
-# NPM_TOKEN_LOG (when set): "<npm subcommand> GH_TOKEN=<value or unset>" per env:up and test call.
-case "$1 ${2:-}" in "test "*|"run env:up") [ -z "${NPM_TOKEN_LOG:-}" ] || echo "$([ "$1" = test ] && echo test || echo env:up) GH_TOKEN=${GH_TOKEN-unset}" >> "$NPM_TOKEN_LOG" ;; esac
+# NPM_TOKEN_LOG (when set): "<npm subcommand> GH_TOKEN=<value or unset>" per env:up, test and test:mcp call.
+case "$1 ${2:-}" in
+  "test "*) tok_call="test" ;; "run env:up") tok_call="env:up" ;; "run test:mcp") tok_call="test:mcp" ;; *) tok_call="" ;;
+esac
+[ -z "$tok_call" ] || [ -z "${NPM_TOKEN_LOG:-}" ] || echo "$tok_call GH_TOKEN=${GH_TOKEN-unset}" >> "$NPM_TOKEN_LOG"
 echo "fake npm $*"
 case "$1 ${2:-}" in
   "test "*) [ -z "${NPM_ENV_LOG:-}" ] || echo "TEST PORTAL_REF=${PTH_PORTAL_REF:-}| TEST PTH_MCP=${PTH_MCP:-}|" >> "$NPM_ENV_LOG"
+           # FAKE_TEST_TOUCH=<file>: create the file once the tests have run.
+           [ -z "${FAKE_TEST_TOUCH:-}" ] || : > "$FAKE_TEST_TOUCH"
            # FAKE_NPM_GH=1: the tests call gh (resolved through PATH, so a pth-sim.sh wrapper is used).
            [ -z "${FAKE_NPM_GH:-}" ] || gh api repos/o/r/commits/abc >/dev/null
            # FAKE_NPM_LOCK9=<file>: a child that uses fd 9 for its own lock, then calls gh.
