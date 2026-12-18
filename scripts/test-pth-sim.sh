@@ -574,9 +574,18 @@ if [[ $out == *t1* || $out == *t2* ]] || grep -qE 't1|t2' "$GITHUB_STEP_SUMMARY"
 : > "$GH_ENV_LOG"
 FAKE_NPM_GH=1 run "shim: unset, run passes" 0 $SVC "$Q" "$QSHA"
 if [ "$(tail -n 1 "$GH_ENV_LOG")" = "GH_TOKEN=unset" ]; then pass "shim: unset, gh in npm test gets no token"; else fail "shim: unset, gh in npm test gets no token" "$(cat "$GH_ENV_LOG")"; fi
-# no real gh: exit 2, nothing else runs
-out=$(PATH=/usr/bin:/bin PTH_GH_TOKEN_CMD="printf t0k" bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" 2>&1); code=$?
-if [ "$code" = 2 ] && [[ $out == *"gh not found"* ]]; then pass "shim: no gh on PATH exits 2 gh not found"; else fail "shim: no gh on PATH exits 2 gh not found" "exit $code: $out"; fi
+# no real gh: exit 2, nothing else runs. The PATH is a temp dir of symlinks to just the tools the
+# script needs before step 1a, so no system dir can supply a gh (ubuntu has /usr/bin/gh).
+NOGH=$T/nogh-bin; mkdir -p "$NOGH"
+for tool in bash dirname mktemp rm cat env; do ln -sf "$(command -v $tool)" "$NOGH/$tool"; done
+if [ -e "$NOGH/gh" ] || PATH=$NOGH command -v gh >/dev/null 2>&1; then fail "shim: no gh on PATH (setup)" "gh still resolvable"; fi
+for ga in "" true; do
+  out=$(PATH=$NOGH GITHUB_ACTIONS=$ga PTH_GH_TOKEN_CMD="printf t0k" "$NOGH/bash" "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" 2>&1); code=$?
+  if [ "$code" = 2 ] && [[ $out == *"gh not found"* ]]; then pass "shim: no gh on PATH exits 2 gh not found (GITHUB_ACTIONS='$ga')"; else fail "shim: no gh on PATH exits 2 gh not found (GITHUB_ACTIONS='$ga')" "exit $code: $out"; fi
+  # the message is on its own line, separate from any mask line
+  if printf '%s\n' "$out" | grep -q '^pth-sim: gh not found'; then pass "shim: gh not found is its own message line (GITHUB_ACTIONS='$ga')"; else fail "shim: gh not found is its own message line (GITHUB_ACTIONS='$ga')" "$out"; fi
+  last "shim: no gh, RESULT 2 is the last line (GITHUB_ACTIONS='$ga')" "RESULT 2"
+done
 unset GH_ENV_LOG TOKSTUB_COUNT
 
 # --- the gh shim is on PATH from step 1a: pt-ref and every later gh call get a fresh token
