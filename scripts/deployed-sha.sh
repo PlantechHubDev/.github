@@ -43,6 +43,7 @@ n=$(printf '%s' "$tags" | grep -c . )
 [ "$n" -eq 1 ] || die "ambiguous: $digest in $svc has $n sha- tags ($(printf '%s' "$tags" | tr '\n' ' '))"
 sha7=${tags#sha-}
 
+# shellcheck source=scripts/gh-fresh.sh
 . "$(dirname "${BASH_SOURCE[0]}")/gh-fresh.sh"
 [ -n "${PTH_GH_SHIM:-}" ] || gh_token_fresh || die "token command failed: PTH_GH_TOKEN_CMD exited non-zero or printed no token"
 sha=$(gh api "repos/$ORG/$svc/commits/$sha7" --jq .sha 2>"$err") \

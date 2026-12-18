@@ -471,7 +471,7 @@ if [[ $out == *t0k* ]] || grep -q t0k "$GITHUB_STEP_SUMMARY"; then fail "tokenCm
 # In Actions the script prints one ::add-mask::<token> line (the runner consumes and hides it);
 # that is the only line with the token, and the summary never has it.
 GITHUB_ACTIONS=true PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd: in Actions, run passes" 0 $SVC "$Q" "$QSHA"
-if printf '%s\n' "$out" | grep -qx '::add-mask::t0k' && [ -z "$(printf '%s\n' "$out" | grep t0k | grep -vx '::add-mask::t0k')" ]; then pass "tokenCmd: in Actions, every line with the token is ::add-mask::<token>"; else fail "tokenCmd: in Actions, every line with the token is ::add-mask::<token>" "$out"; fi
+if printf '%s\n' "$out" | grep -qx '::add-mask::t0k' && ! { printf '%s\n' "$out" | grep t0k | grep -qvx '::add-mask::t0k'; }; then pass "tokenCmd: in Actions, every line with the token is ::add-mask::<token>"; else fail "tokenCmd: in Actions, every line with the token is ::add-mask::<token>" "$out"; fi
 if grep -q t0k "$GITHUB_STEP_SUMMARY"; then fail "tokenCmd: in Actions, token not in the summary" "$(cat "$GITHUB_STEP_SUMMARY")"; else pass "tokenCmd: in Actions, token not in the summary"; fi
 GITHUB_ACTIONS="" PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd: outside Actions, no mask line" 0 $SVC "$Q" "$QSHA"
 if [[ $out == *add-mask* ]]; then fail "tokenCmd: outside Actions, no mask line" "$out"; else pass "tokenCmd: outside Actions, no mask line text"; fi
@@ -559,7 +559,7 @@ if [ -z "$g3" ]; then pass "refresh: git store prints nothing and does not call 
 # in Actions each distinct token is masked once, and only as a mask line
 reset_stub
 TOKSTUB_N=2 GITHUB_ACTIONS=true PTH_GH_TOKEN_CMD="bash $T/tokstub" run "refresh: in Actions run passes" 0 $SVC "$Q" "$QSHA"
-if printf '%s\n' "$out" | grep -qx '::add-mask::t1' && printf '%s\n' "$out" | grep -qx '::add-mask::t2' && [ -z "$(printf '%s\n' "$out" | grep 't[12]' | grep -v '^::add-mask::t[12]$')" ]; then pass "refresh: in Actions both tokens are masked and only ::add-mask:: lines carry a token"; else fail "refresh: in Actions both tokens are masked and only ::add-mask:: lines carry a token" "$out"; fi
+if printf '%s\n' "$out" | grep -qx '::add-mask::t1' && printf '%s\n' "$out" | grep -qx '::add-mask::t2' && ! { printf '%s\n' "$out" | grep 't[12]' | grep -qv '^::add-mask::t[12]$'; }; then pass "refresh: in Actions both tokens are masked and only ::add-mask:: lines carry a token"; else fail "refresh: in Actions both tokens are masked and only ::add-mask:: lines carry a token" "$out"; fi
 unset GH_ENV_LOG GIT_ENV_LOG NPM_TOKEN_LOG TOKSTUB_COUNT
 
 # --- gh inside the stack phase (env:up, npm test) gets a fresh token too: a gh shim first on PATH

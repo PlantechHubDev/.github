@@ -196,6 +196,7 @@ err=$(mktemp); trap 'rm -f "$err"' EXIT
 # deployed-sha.sh) and before env:up and the tests, and git's credential helper runs it on each
 # `get`. Unset: gh and git use the runner's own login, as today. The token is never printed: the
 # command's stderr is dropped, nothing here echoes it, and in Actions it is masked.
+# shellcheck source=scripts/gh-fresh.sh
 . "$HERE/gh-fresh.sh"
 if [ -n "${PTH_GH_TOKEN_CMD:-}" ]; then
   # The mask channel: a high fd on the run's stderr, exported by number, used by gh_token_fresh, the
@@ -212,6 +213,7 @@ if [ -n "${PTH_GH_TOKEN_CMD:-}" ]; then
   trap 'rm -f "$err"; rm -rf "${gh_shim_dir:?}"; [ -z "${PTH_MASK_FD:-}" ] || eval "exec ${PTH_MASK_FD}>&-"' EXIT
   # The shim also masks each token it gets in Actions, on PTH_MASK_FD (the run's own stderr, past the
   # file the gh calls here redirect stderr to). No mask fd: no mask, and nothing else is written.
+  # shellcheck disable=SC2016  # the single quotes are intentional: literal shim text, expanded when the shim runs
   printf '%s\n' '#!/usr/bin/env bash' \
     't=$(bash -c "$PTH_GH_TOKEN_CMD" 2>/dev/null) && [ -n "$t" ] || { echo "gh: token command failed" >&2; exit 1; }' \
     'if [ -n "${GITHUB_ACTIONS:-}" ] && [[ ${PTH_MASK_FD:-} =~ ^[0-9]+$ ]]; then { printf "::add-mask::%s\n" "$t" >&"$PTH_MASK_FD"; } 2>/dev/null; fi' \
