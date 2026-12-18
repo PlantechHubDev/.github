@@ -380,16 +380,56 @@ for s in ai-scenario-builder-service calc-service client-service integration-ser
   logs "unchanged $s: pt-ref in release mode" "$PT_LOG" "$s --release $DEPLOYED..$QSHA"
 done
 
-# MCP mode: mcp-service with a RUNNING task (the normal path) gets the MCP seed and PTH_MCP=1.
+# MCP mode (.github#76): mcp-service runs two phases on one lease. Phase 1 is the general suite on the
+# default seed with no MCP overlay (env:up -- --portal --prod-fleet, then npm test, no PTH_MCP). Phase 2
+# runs only when phase 1 passed: PTH_MCP=1 env:up with the queue image and --seed mcp-debts, then
+# npm run test:mcp. RESULT 0 needs both.
 MCP=mcp-service
 mcp() { FAKE_SERVICE=$MCP GITHUB_REPOSITORY=PlantechHubDev/$MCP "$@"; }
+MCP_UP1="run env:up -- --portal --prod-fleet"
+MCP_UP2="run env:up -- --portal --prod-fleet --image mcp=registry.example/$MCP@$Q --seed mcp-debts"
+mcp_envlines() { printf '%s\n%s\n%s\n%s' \
+  "DOCKER_HOST=$PTH_DOCKER_HOST PTH_DEMO_DIR=$PTH_DEMO_DIR PTH_AWS_AUTH= AWS_PROFILE=$PTH_AWS_PROFILE KEY= PORTAL_REF=| PTH_MCP=|" \
+  "TEST PORTAL_REF=| TEST PTH_MCP=|" \
+  "DOCKER_HOST=$PTH_DOCKER_HOST PTH_DEMO_DIR=$PTH_DEMO_DIR PTH_AWS_AUTH= AWS_PROFILE=$PTH_AWS_PROFILE KEY= PORTAL_REF=| PTH_MCP=1|" \
+  "MCP PTH_MCP=1|"; }
+# npmseq: the env:up, test, test:mcp and env:down calls from NPM_LOG, in order, without the cwd.
+npmseq() { sed -nE 's/^.* \| (run env:up.*|test .*|run test:mcp.*|run env:down)$/\1/p' "$NPM_LOG"; }
 mcp run "mcpNormal: exits 0" 0 $MCP "$Q" "$QSHA"
-same "mcpNormal: env:up gets --seed mcp-debts" "$(upline)" "run env:up -- --portal --prod-fleet --image mcp=registry.example/$MCP@$Q --seed mcp-debts"
-logs "mcpNormal: env:up gets PTH_MCP=1" "$NPM_ENV_LOG" "PTH_MCP=1|"
-logs "mcpNormal: npm test gets PTH_MCP=1" "$NPM_ENV_LOG" "TEST PTH_MCP=1|"
+last "mcpNormal: RESULT 0 is the last line" "RESULT 0"
+same "mcpNormal: phase 1 default seed, phase 2 the MCP seed" "$(upline)" "$(printf '%s\n%s' "$MCP_UP1" "$MCP_UP2")"
+same "mcpNormal: general suite, then MCP stack and test:mcp, then env:down" "$(npmseq)" \
+  "$(printf '%s\n%s\n%s\n%s\n%s' "$MCP_UP1" "test -- --allow-non-master" "$MCP_UP2" "run test:mcp -- --allow-non-master" "run env:down")"
+same "mcpNormal: PTH_MCP only on phase 2" "$(cat "$NPM_ENV_LOG")" "$(mcp_envlines)"
+logs "mcpNormal: phases recorded" "$STACK_LOG" "phase tests_mcp"
+logs "mcpNormal: stack released with 0" "$STACK_LOG" "released 0"
+logs "mcpNormal: env:down sees the MCP overlay" "$NPM_LOG" "down-finished PTH_MCP=1|"
 logs "mcpNormal: pt-ref in release mode" "$PT_LOG" "$MCP --release $DEPLOYED..$QSHA"
 if [[ $out == *"FIRST RELEASE MODE"* ]]; then fail "mcpNormal: no FIRST RELEASE MODE" "$out"; else pass "mcpNormal: no FIRST RELEASE MODE"; fi
 nologs "mcpNormal: no describe-services read" "$AWS_LOG" "ecs describe-services"
+# Phase 1 fails: fail fast, no MCP phase, RESULT 1, the stack is still cleaned up.
+FAKE_TEST_EXIT=1 mcp run "mcpGeneralFails: exits 1" 1 $MCP "$Q" "$QSHA"
+last "mcpGeneralFails: RESULT 1 is the last line" "RESULT 1"
+nologs "mcpGeneralFails: no MCP env:up" "$NPM_LOG" "--seed mcp-debts"
+nologs "mcpGeneralFails: no test:mcp" "$NPM_LOG" "run test:mcp"
+logs "mcpGeneralFails: env:down ran" "$NPM_LOG" "run env:down"
+logs "mcpGeneralFails: env:down without the MCP overlay" "$NPM_LOG" "down-finished PTH_MCP=|"
+logs "mcpGeneralFails: stack released with 1" "$STACK_LOG" "released 1"
+# Phase 2 fails: the general suite passed, test:mcp failed: RESULT 1.
+FAKE_MCP_EXIT=1 mcp run "mcpPhaseFails: exits 1" 1 $MCP "$Q" "$QSHA"
+last "mcpPhaseFails: RESULT 1 is the last line" "RESULT 1"
+logs "mcpPhaseFails: general suite ran" "$NPM_LOG" "| test -- --allow-non-master"
+logs "mcpPhaseFails: env:down ran" "$NPM_LOG" "run env:down"
+logs "mcpPhaseFails: stack released with 1" "$STACK_LOG" "released 1"
+logs "mcpPhaseFails: summary says failed" "$GITHUB_STEP_SUMMARY" "fail"
+# Phase 2's env:up fails: no test:mcp, RESULT 1.
+FAKE_UP_MCP_EXIT=7 mcp run "mcpUpFails: exits 1" 1 $MCP "$Q" "$QSHA"
+nologs "mcpUpFails: no test:mcp" "$NPM_LOG" "run test:mcp"
+logs "mcpUpFails: env:down ran" "$NPM_LOG" "run env:down"
+# Phase 1's env:up fails: nothing else runs.
+FAKE_UP_EXIT=7 FAKE_UP_MCP_EXIT=0 mcp run "mcpUp1Fails: exits 1" 1 $MCP "$Q" "$QSHA"
+nologs "mcpUp1Fails: no tests" "$NPM_LOG" "| test"
+nologs "mcpUp1Fails: no MCP env:up" "$NPM_LOG" "--seed mcp-debts"
 
 # --- first release mode: desired 0, no RUNNING task, no :master in ECR
 first() { FAKE_NO_TASKS=1 FAKE_DESIRED=0 "$@"; }
@@ -404,9 +444,10 @@ nologs "firstRelease: no describe-tasks" "$AWS_LOG" "ecs describe-tasks"
 same "firstRelease: pt-ref <svc> master, no --release" "$(cat "$PT_LOG")" "$MCP master"
 nologs "firstRelease: deployed-sha not called (no commit lookup)" "$GH_LOG" "/commits/"
 logs "firstRelease: queue digest still checked" "$AWS_LOG" "ecr describe-images --repository-name $MCP --image-ids imageDigest=$Q"
-same "firstRelease: env:up argv (MCP mode)" "$(upline)" "run env:up -- --portal --prod-fleet --image mcp=registry.example/$MCP@$Q --seed mcp-debts"
-logs "firstRelease: env:up gets PTH_MCP=1" "$NPM_ENV_LOG" "PTH_MCP=1|"
+same "firstRelease: env:up argv (MCP mode, two phases)" "$(upline)" "$(printf '%s\n%s' "$MCP_UP1" "$MCP_UP2")"
+same "firstRelease: PTH_MCP only on phase 2" "$(cat "$NPM_ENV_LOG")" "$(mcp_envlines)"
 logs "firstRelease: full test ran" "$NPM_LOG" "test -- --allow-non-master"
+logs "firstRelease: test:mcp ran" "$NPM_LOG" "run test:mcp -- --allow-non-master"
 logs "firstRelease: stack released with 0" "$STACK_LOG" "released 0"
 logs "firstRelease: summary names the platform-tests commit" "$GITHUB_STEP_SUMMARY" "$PTSHA"
 logs "firstRelease: summary says no deployed commit" "$GITHUB_STEP_SUMMARY" "none (first release)"
