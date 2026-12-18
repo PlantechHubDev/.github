@@ -16,6 +16,12 @@
 #   PTH_PT_DIR                path of the platform-tests clone (worktrees go in its .worktrees/)
 #   PTH_DEMO_DIR              the demo checkout platform-tests builds the portal from
 #   PTH_DOCKER_HOST           the Docker daemon socket, as a DOCKER_HOST value
+# Optional:
+#   PTH_GH_TOKEN_CMD          a command printing a GitHub token valid for at least 10 more minutes; it
+#                             caches and refetches itself, and is called on each use (K3; the EC2 sim
+#                             pool's broker). Run before every gh call, before env:up and the tests,
+#                             and by git's credential helper on each get (step 1a); a failing or empty command is exit 2
+#                             "token command failed". Unset: gh and git use the runner's own login.
 #
 # Portal mode (PTH_PORTAL_IMAGE=true, set by pth-sim.yml's portal-image input): <service> is the
 # portal's repo and ECR name, which need not end in -service, and there is no <short> name, so the
@@ -184,6 +190,54 @@ fi
 
 err=$(mktemp); trap 'rm -f "$err"' EXIT
 
+# --- 1a. GitHub token (optional). PTH_GH_TOKEN_CMD, a runner variable, is a command that prints a
+# GitHub token valid for at least 10 more minutes and refetches by itself (contract K3). A run
+# outlives one token, so gh_token_fresh (gh-fresh.sh) runs it right before each gh call (1b here,
+# deployed-sha.sh) and before env:up and the tests, and git's credential helper runs it on each
+# `get`. Unset: gh and git use the runner's own login, as today. The token is never printed: the
+# command's stderr is dropped, nothing here echoes it, and in Actions it is masked.
+# shellcheck source=scripts/gh-fresh.sh
+. "$HERE/gh-fresh.sh"
+if [ -n "${PTH_GH_TOKEN_CMD:-}" ]; then
+  # The mask channel: a high fd on the run's stderr, exported by number, used by gh_token_fresh, the
+  # gh shim and the git helper to print ::add-mask:: lines, and closed at exit. Never a fixed low fd
+  # (a child may use fd 9 for its own lock). bash 4.1+ allocates it; older bash takes the highest free one.
+  gh_alloc_mask_fd || true
+  [ -z "${PTH_MASK_FD:-}" ] || export PTH_MASK_FD
+  gh_token_fresh || finish 2 "token command failed: PTH_GH_TOKEN_CMD exited non-zero or printed no token" "GitHub token unavailable"
+  # A gh shim directory, first on PATH from here on: every gh call (this script, deployed-sha.sh,
+  # pt-ref, env:up, npm test) gets a fresh token however long the run, because the shim runs the command and
+  # execs the real gh (resolved once, here, to an absolute path, so the shim cannot call itself).
+  real_gh=$(command -v gh) && [[ $real_gh == /* ]] || finish 2 "gh not found: PTH_GH_TOKEN_CMD is set and the stack phase needs a gh to wrap" "GitHub token unavailable"
+  gh_shim_dir=$(mktemp -d) || finish 2 "cannot create the gh shim directory" "resolver error"
+  trap 'rm -f "$err"; rm -rf "${gh_shim_dir:?}"; [ -z "${PTH_MASK_FD:-}" ] || eval "exec ${PTH_MASK_FD}>&-"' EXIT
+  # The shim also masks each token it gets in Actions, on PTH_MASK_FD (the run's own stderr, past the
+  # file the gh calls here redirect stderr to). No mask fd: no mask, and nothing else is written.
+  # shellcheck disable=SC2016  # the single quotes are intentional: literal shim text, expanded when the shim runs
+  printf '%s\n' '#!/usr/bin/env bash' \
+    't=$(bash -c "$PTH_GH_TOKEN_CMD" 2>/dev/null) && [ -n "$t" ] || { echo "gh: token command failed" >&2; exit 1; }' \
+    'if [ -n "${GITHUB_ACTIONS:-}" ] && [[ ${PTH_MASK_FD:-} =~ ^[0-9]+$ ]]; then { printf "::add-mask::%s\n" "$t" >&"$PTH_MASK_FD"; } 2>/dev/null; fi' \
+    "GH_TOKEN=\$t exec $(printf '%q' "$real_gh") \"\$@\"" > "$gh_shim_dir/gh"
+  chmod +x "$gh_shim_dir/gh"
+  # On PATH from here: pt-ref, deployed-sha.sh and every later gh call get a fresh token.
+  export PATH="$gh_shim_dir:$PATH" PTH_GH_SHIM=1
+  # GH_TOKEN stays exported for the whole run, the stack phase included (platform-tests needs GitHub
+  # read on its private repos during env:up), and is refreshed just before env:up and the tests.
+  # git uses the same token through a process-scoped credential helper (git's credential helper, not
+  # GH_TOKEN, authenticates the fetch and clones of private repos). The helper runs
+  # PTH_GH_TOKEN_CMD when git calls it, only for `get`; the token value is never in the config. Appends to any GIT_CONFIG_*
+  # already set. An empty-valued entry first clears helpers from system or global config, then ours.
+  if [ -n "${GIT_CONFIG_COUNT+set}" ] && ! [[ ${GIT_CONFIG_COUNT} =~ ^[0-9]+$ ]]; then
+    finish 2 "GIT_CONFIG_COUNT must be a non-negative whole number to add the git credential helper (got '${GIT_CONFIG_COUNT}')" "GitHub token unavailable"
+  fi
+  n=$((10#${GIT_CONFIG_COUNT:-0}))
+  export "GIT_CONFIG_KEY_$n=credential.https://github.com.helper" "GIT_CONFIG_VALUE_$n="
+  export "GIT_CONFIG_KEY_$((n + 1))=credential.https://github.com.helper"
+  export "GIT_CONFIG_VALUE_$((n + 1))=!f() { case \$1 in get) if [ -n \"\$PTH_GH_TOKEN_CMD\" ]; then p=\$(bash -c \"\$PTH_GH_TOKEN_CMD\" 2>/dev/null) || exit 1; else p=\$GH_TOKEN; fi; [ -n \"\$p\" ] || exit 1; if [ -n \"\$GITHUB_ACTIONS\" ] && [ -n \"\$PTH_MASK_FD\" ]; then printf \"::add-mask::%s\\n\" \"\$p\" >>\"/dev/fd/\$PTH_MASK_FD\" 2>/dev/null; fi; echo username=x-access-token; echo \"password=\$p\";; esac; }; f"
+  export GIT_CONFIG_COUNT=$((n + 2))
+  unset n
+fi
+
 # --- 1b. the queue entry still exists. A job that waited for an offline or asleep runner must not start a
 # stale simulation: once the queue drops the entry (it failed, timed out or was removed), its
 # branch is deleted. Checked before SSO, the stack lock and npm.
@@ -310,7 +364,8 @@ if [ "$portal" = 0 ]; then up_args=(--portal --prod-fleet --image "${short}=${ur
   if [ "$svc" = mcp-service ]; then up_args+=(--seed mcp-debts); export PTH_MCP=1; fi
 elif [ "$portal_build" = image ]; then up_args=(--portal-image "${uri}@${digest}" --prod-fleet)
 else up_args=(--portal --prod-fleet); export PTH_PORTAL_REF="origin/$qbranch"; fi
-pth_stack_phase env_up; up=1; npm run env:up -- "${up_args[@]}" && { pth_stack_phase tests; npm test -- --allow-non-master; }; rc=$?
+gh_token_fresh || { echo "pth-sim: token command failed before env:up" >&2; exit 2; }
+pth_stack_phase env_up; up=1; npm run env:up -- "${up_args[@]}" && { pth_stack_phase tests; gh_token_fresh || { echo "pth-sim: token command failed before the tests" >&2; exit 2; }; npm test -- --allow-non-master; }; rc=$?
 # The run limit covers setup, env:up and the tests, not the teardown that follows.
 : > "$state/tested"
 pth_stack_exit $rc

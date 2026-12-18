@@ -460,4 +460,203 @@ has "firstReleaseQueueDigestUnknown: ECR check still runs" "not an image in $MCP
 roleenv FAKE_NO_TASKS=1 FAKE_DESIRED=0 FAKE_SERVICE=$MCP GITHUB_REPOSITORY=PlantechHubDev/$MCP bash "$HERE/pth-sim.sh" $MCP "$Q" "$QSHA" > "$T/role.out" 2>&1; code=$?
 same "firstReleaseRole: role credentials, exits 0" "$code" 0
 
+# --- PTH_GH_TOKEN_CMD (K3): a command printing a GitHub token; every gh call gets it as GH_TOKEN
+export GH_ENV_LOG=$T/gh-env.log
+unset GH_TOKEN PTH_GH_TOKEN_CMD
+GITHUB_ACTIONS="" PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd: set, run passes" 0 $SVC "$Q" "$QSHA"
+logs "tokenCmd: gh calls get GH_TOKEN=t0k" "$GH_ENV_LOG" "GH_TOKEN=t0k"
+nologs "tokenCmd: no gh call without the token" "$GH_ENV_LOG" "GH_TOKEN=unset"
+if [[ $out == *t0k* ]] || grep -q t0k "$GITHUB_STEP_SUMMARY"; then fail "tokenCmd: token never in output or summary" "$out"; else pass "tokenCmd: token never in output or summary"; fi
+: > "$GH_ENV_LOG"
+# In Actions the script prints one ::add-mask::<token> line (the runner consumes and hides it);
+# that is the only line with the token, and the summary never has it.
+GITHUB_ACTIONS=true PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd: in Actions, run passes" 0 $SVC "$Q" "$QSHA"
+if printf '%s\n' "$out" | grep -qx '::add-mask::t0k' && ! { printf '%s\n' "$out" | grep t0k | grep -qvx '::add-mask::t0k'; }; then pass "tokenCmd: in Actions, every line with the token is ::add-mask::<token>"; else fail "tokenCmd: in Actions, every line with the token is ::add-mask::<token>" "$out"; fi
+if grep -q t0k "$GITHUB_STEP_SUMMARY"; then fail "tokenCmd: in Actions, token not in the summary" "$(cat "$GITHUB_STEP_SUMMARY")"; else pass "tokenCmd: in Actions, token not in the summary"; fi
+GITHUB_ACTIONS="" PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd: outside Actions, no mask line" 0 $SVC "$Q" "$QSHA"
+if [[ $out == *add-mask* ]]; then fail "tokenCmd: outside Actions, no mask line" "$out"; else pass "tokenCmd: outside Actions, no mask line text"; fi
+: > "$GH_ENV_LOG"
+PTH_GH_TOKEN_CMD="echo boom-secret-t0k >&2; exit 1" run "tokenCmd: failing command exits 2" 2 $SVC "$Q" "$QSHA"
+has "tokenCmd: failing command says so" "token command failed"
+logs "tokenCmd: failing command, summary says GitHub token unavailable" "$GITHUB_STEP_SUMMARY" "GitHub token unavailable"
+last "tokenCmd: failing command, RESULT 2 is the last line" "RESULT 2"
+empty "tokenCmd: failing command, no gh call" "$GH_LOG"
+empty "tokenCmd: failing command, no aws call" "$AWS_LOG"
+if [[ $out == *boom-secret* ]]; then fail "tokenCmd: failing command's output not echoed" "$out"; else pass "tokenCmd: failing command's output not echoed"; fi
+PTH_GH_TOKEN_CMD="true" run "tokenCmd: empty token exits 2" 2 $SVC "$Q" "$QSHA"
+has "tokenCmd: empty token says so" "token command failed"
+: > "$GH_ENV_LOG"
+run "tokenCmd: unset, gh runs without GH_TOKEN" 0 $SVC "$Q" "$QSHA"
+logs "tokenCmd: unset, gh saw no GH_TOKEN" "$GH_ENV_LOG" "GH_TOKEN=unset"
+nologs "tokenCmd: unset, gh saw no token value" "$GH_ENV_LOG" "GH_TOKEN=t"
+: > "$GH_ENV_LOG"
+GH_TOKEN=ambient run "tokenCmd: unset keeps an ambient GH_TOKEN" 0 $SVC "$Q" "$QSHA"
+logs "tokenCmd: unset, ambient GH_TOKEN reaches gh" "$GH_ENV_LOG" "GH_TOKEN=ambient"
+unset GH_ENV_LOG
+
+# git authenticates with the same token: a process-scoped credential helper in GIT_CONFIG_*, which
+# reads GH_TOKEN when git calls it; the token value is never in the config.
+export GIT_ENV_LOG=$T/git-env.log
+: > "$GIT_ENV_LOG"
+GITHUB_ACTIONS="" PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd git: set, run passes" 0 $SVC "$Q" "$QSHA"
+logs "tokenCmd git: credential helper key set" "$GIT_ENV_LOG" "=credential.https://github.com.helper"
+logs "tokenCmd git: helper reads GH_TOKEN at call time" "$GIT_ENV_LOG" 'GH_TOKEN'
+nologs "tokenCmd git: token value not in the git config" "$GIT_ENV_LOG" "t0k"
+helper=$(grep -m1 -A1 -- "^GIT_CONFIG_KEY_1=credential.https://github.com.helper" "$GIT_ENV_LOG" | sed -n 's/^GIT_CONFIG_VALUE_1=//p')
+hout=$(GH_TOKEN=t0k bash -c "${helper#!} get" 2>&1)
+if [[ $hout == *username=x-access-token* && $hout == *password=t0k* ]]; then pass "tokenCmd git: helper prints the credential from GH_TOKEN"; else fail "tokenCmd git: helper prints the credential from GH_TOKEN" "helper '$helper' printed: $hout"; fi
+for verb in store erase; do
+  vout=$(GH_TOKEN=t0k bash -c "${helper#!} $verb" 2>&1)
+  if [ -z "$vout" ]; then pass "tokenCmd git: helper prints nothing for $verb"; else fail "tokenCmd git: helper prints nothing for $verb" "printed: $vout"; fi
+done
+# the first entry clears earlier helpers (empty value), the second sets ours
+first=$(grep -m1 -n -- "^GIT_CONFIG_KEY_0=credential.https://github.com.helper$" "$GIT_ENV_LOG" | cut -d: -f1)
+if [ -n "$first" ] && [ "$(sed -n "$((first+1))p" "$GIT_ENV_LOG")" = "GIT_CONFIG_VALUE_0=" ] && grep -q "^GIT_CONFIG_KEY_1=credential.https://github.com.helper$" "$GIT_ENV_LOG"; then pass "tokenCmd git: empty reset entry comes first, helper second"; else fail "tokenCmd git: empty reset entry comes first, helper second" "$(cat "$GIT_ENV_LOG")"; fi
+if [[ $out == *t0k* ]] || grep -q t0k "$GITHUB_STEP_SUMMARY"; then fail "tokenCmd git: token not in output or summary" "$out"; else pass "tokenCmd git: token not in output or summary"; fi
+: > "$GIT_ENV_LOG"
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=x.y GIT_CONFIG_VALUE_0=z PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd git: existing GIT_CONFIG_COUNT" 0 $SVC "$Q" "$QSHA"
+logs "tokenCmd git: existing entry kept" "$GIT_ENV_LOG" "GIT_CONFIG_KEY_0=x.y"
+logs "tokenCmd git: reset entry appended after it" "$GIT_ENV_LOG" "GIT_CONFIG_KEY_1=credential.https://github.com.helper"
+logs "tokenCmd git: reset entry has an empty value" "$GIT_ENV_LOG" "GIT_CONFIG_VALUE_1="
+logs "tokenCmd git: helper entry follows the reset" "$GIT_ENV_LOG" "GIT_CONFIG_KEY_2=credential.https://github.com.helper"
+logs "tokenCmd git: count is old + 2" "$GIT_ENV_LOG" "GIT_CONFIG_COUNT=3"
+: > "$GIT_ENV_LOG"
+run "tokenCmd git: unset, no GIT_CONFIG added" 0 $SVC "$Q" "$QSHA"
+logs "tokenCmd git: unset, count untouched" "$GIT_ENV_LOG" "GIT_CONFIG_COUNT=unset"
+nologs "tokenCmd git: unset, no helper" "$GIT_ENV_LOG" "credential"
+for bad in abc -1 "1 2" ""; do
+  : > "$GIT_ENV_LOG"
+  GIT_CONFIG_COUNT=$bad PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd git: GIT_CONFIG_COUNT='$bad' exits 2" 2 $SVC "$Q" "$QSHA"
+  if [ -n "$bad" ]; then has "tokenCmd git: bad GIT_CONFIG_COUNT '$bad' says so" "GIT_CONFIG_COUNT"; fi
+done
+unset GIT_ENV_LOG
+
+# --- long runs (K3): the token command returns a token valid for 10+ more minutes and refetches by
+# itself, so it is called on each use. The stub returns t1 for its first N calls, then t2 (expiry).
+cat > "$T/tokstub" <<'STUB'
+n=$(( $(cat "$TOKSTUB_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$TOKSTUB_COUNT"
+if [ "$n" -le "$TOKSTUB_N" ]; then printf t1; else printf t2; fi
+STUB
+export TOKSTUB_COUNT=$T/tokstub.count NPM_TOKEN_LOG=$T/npm-token.log
+reset_stub() { echo 0 > "$TOKSTUB_COUNT"; : > "$NPM_TOKEN_LOG"; }
+export GH_ENV_LOG=$T/gh-env.log GIT_ENV_LOG=$T/git-env.log
+# calls: 1 first fetch, 2 queue lookup, then call 3 (deployed-sha.sh's gh) is after the expiry
+reset_stub; : > "$GH_ENV_LOG"; : > "$GIT_ENV_LOG"
+TOKSTUB_N=2 GITHUB_ACTIONS="" PTH_GH_TOKEN_CMD="bash $T/tokstub" run "refresh: run passes" 0 $SVC "$Q" "$QSHA"
+if [ "$(sed -n 1p "$GH_ENV_LOG")" = "GH_TOKEN=t1" ] && [ "$(tail -n 1 "$GH_ENV_LOG")" = "GH_TOKEN=t2" ]; then pass "refresh: gh before the expiry sees t1, gh after it sees t2"; else fail "refresh: gh before the expiry sees t1, gh after it sees t2" "$(cat "$GH_ENV_LOG")"; fi
+if [ "$(sed -n 1p "$NPM_TOKEN_LOG")" = "env:up GH_TOKEN=t2" ] && [ "$(tail -n 1 "$NPM_TOKEN_LOG")" = "test GH_TOKEN=t2" ]; then pass "refresh: env:up and tests get a fresh token"; else fail "refresh: env:up and tests get a fresh token" "$(cat "$NPM_TOKEN_LOG")"; fi
+if [[ $out == *t1* || $out == *t2* ]] || grep -qE 't1|t2' "$GITHUB_STEP_SUMMARY"; then fail "refresh: neither token printed" "$out"; else pass "refresh: neither token printed"; fi
+# the git helper calls the command on each get (never reads or stores a token)
+helper=$(grep -A1 -- "^GIT_CONFIG_KEY_1=credential.https://github.com.helper" "$GIT_ENV_LOG" | sed -n 's/^GIT_CONFIG_VALUE_1=//p' | head -n 1)
+nologs "refresh: git config holds no token" "$GIT_ENV_LOG" "t1"
+nologs "refresh: git config holds no token (t2)" "$GIT_ENV_LOG" "t2"
+echo 0 > "$TOKSTUB_COUNT"
+g1=$(TOKSTUB_N=1 PTH_GH_TOKEN_CMD="bash $T/tokstub" GH_TOKEN=stale bash -c "${helper#!} get" 2>&1)
+g2=$(TOKSTUB_N=1 PTH_GH_TOKEN_CMD="bash $T/tokstub" GH_TOKEN=stale bash -c "${helper#!} get" 2>&1)
+if [[ $g1 == *password=t1* && $g2 == *password=t2* && $g2 != *stale* ]]; then pass "refresh: git get calls the command each time (t1 then t2)"; else fail "refresh: git get calls the command each time (t1 then t2)" "g1=$g1 g2=$g2"; fi
+g3=$(PTH_GH_TOKEN_CMD="bash $T/tokstub" TOKSTUB_N=0 bash -c "${helper#!} store" 2>&1)
+if [ -z "$g3" ]; then pass "refresh: git store prints nothing and does not call the command"; else fail "refresh: git store prints nothing" "$g3"; fi
+# in Actions each distinct token is masked once, and only as a mask line
+reset_stub
+TOKSTUB_N=2 GITHUB_ACTIONS=true PTH_GH_TOKEN_CMD="bash $T/tokstub" run "refresh: in Actions run passes" 0 $SVC "$Q" "$QSHA"
+if printf '%s\n' "$out" | grep -qx '::add-mask::t1' && printf '%s\n' "$out" | grep -qx '::add-mask::t2' && ! { printf '%s\n' "$out" | grep 't[12]' | grep -qv '^::add-mask::t[12]$'; }; then pass "refresh: in Actions both tokens are masked and only ::add-mask:: lines carry a token"; else fail "refresh: in Actions both tokens are masked and only ::add-mask:: lines carry a token" "$out"; fi
+unset GH_ENV_LOG GIT_ENV_LOG NPM_TOKEN_LOG TOKSTUB_COUNT
+
+# --- gh inside the stack phase (env:up, npm test) gets a fresh token too: a gh shim first on PATH
+export TOKSTUB_COUNT=$T/tokstub.count GH_ENV_LOG=$T/gh-env.log
+echo 0 > "$TOKSTUB_COUNT"; : > "$GH_ENV_LOG"
+# calls: 1 first fetch, 2 queue lookup, 3 deployed-sha, 4 before env:up, 5 before tests, 6 the shim's gh in npm test
+FAKE_NPM_GH=1 TOKSTUB_N=5 GITHUB_ACTIONS="" PTH_GH_TOKEN_CMD="bash $T/tokstub" run "shim: run passes" 0 $SVC "$Q" "$QSHA"
+if [ "$(tail -n 1 "$GH_ENV_LOG")" = "GH_TOKEN=t2" ]; then pass "shim: gh inside npm test sees the fresh token (t2)"; else fail "shim: gh inside npm test sees the fresh token (t2)" "$(cat "$GH_ENV_LOG")"; fi
+if [ "$(cat "$TOKSTUB_COUNT")" = 6 ]; then pass "shim: broker called once per gh call, no recursion (6 calls)"; else fail "shim: broker called once per gh call, no recursion" "calls: $(cat "$TOKSTUB_COUNT")"; fi
+if [[ $out == *t1* || $out == *t2* ]] || grep -qE 't1|t2' "$GITHUB_STEP_SUMMARY"; then fail "shim: no token printed" "$out"; else pass "shim: no token printed"; fi
+# unset: no wrapper, gh in npm test is the fake gh with no token
+: > "$GH_ENV_LOG"
+FAKE_NPM_GH=1 run "shim: unset, run passes" 0 $SVC "$Q" "$QSHA"
+if [ "$(tail -n 1 "$GH_ENV_LOG")" = "GH_TOKEN=unset" ]; then pass "shim: unset, gh in npm test gets no token"; else fail "shim: unset, gh in npm test gets no token" "$(cat "$GH_ENV_LOG")"; fi
+# no real gh: exit 2, nothing else runs. The PATH is a temp dir of symlinks to just the tools the
+# script needs before step 1a, so no system dir can supply a gh (ubuntu has /usr/bin/gh).
+NOGH=$T/nogh-bin; mkdir -p "$NOGH"
+for tool in bash dirname mktemp rm cat env; do ln -sf "$(command -v $tool)" "$NOGH/$tool"; done
+if [ -e "$NOGH/gh" ] || PATH=$NOGH command -v gh >/dev/null 2>&1; then fail "shim: no gh on PATH (setup)" "gh still resolvable"; fi
+for ga in "" true; do
+  out=$(PATH=$NOGH GITHUB_ACTIONS=$ga PTH_GH_TOKEN_CMD="printf t0k" "$NOGH/bash" "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" 2>&1); code=$?
+  if [ "$code" = 2 ] && [[ $out == *"gh not found"* ]]; then pass "shim: no gh on PATH exits 2 gh not found (GITHUB_ACTIONS='$ga')"; else fail "shim: no gh on PATH exits 2 gh not found (GITHUB_ACTIONS='$ga')" "exit $code: $out"; fi
+  # the message is on its own line, separate from any mask line
+  if printf '%s\n' "$out" | grep -q '^pth-sim: gh not found'; then pass "shim: gh not found is its own message line (GITHUB_ACTIONS='$ga')"; else fail "shim: gh not found is its own message line (GITHUB_ACTIONS='$ga')" "$out"; fi
+  last "shim: no gh, RESULT 2 is the last line (GITHUB_ACTIONS='$ga')" "RESULT 2"
+done
+unset GH_ENV_LOG TOKSTUB_COUNT
+
+# --- the gh shim is on PATH from step 1a: pt-ref and every later gh call get a fresh token
+export TOKSTUB_COUNT=$T/tokstub.count GH_ENV_LOG=$T/gh-env.log
+echo 0 > "$TOKSTUB_COUNT"; : > "$GH_ENV_LOG"
+# broker calls: 1 first fetch, 2 queue lookup (shim), 3 deployed-sha.sh's gh (shim), 4 pt-ref's gh (shim)
+FAKE_PTREF_GH=1 TOKSTUB_N=3 GITHUB_ACTIONS="" PTH_GH_TOKEN_CMD="bash $T/tokstub" run "shim early: run passes" 0 $SVC "$Q" "$QSHA"
+if [ "$(sed -n 2p "$GH_ENV_LOG")" = "GH_TOKEN=t1" ] && [ "$(sed -n 3p "$GH_ENV_LOG")" = "GH_TOKEN=t2" ]; then pass "shim early: gh in pt-ref gets a fresh token (t2)"; else fail "shim early: gh in pt-ref gets a fresh token (t2)" "$(cat "$GH_ENV_LOG")"; fi
+# every token the shim obtains is masked in Actions (stderr of the run, past any 2>file on the gh call)
+echo 0 > "$TOKSTUB_COUNT"
+FAKE_PTREF_GH=1 TOKSTUB_N=3 GITHUB_ACTIONS=true PTH_GH_TOKEN_CMD="bash $T/tokstub" run "shim mask: in Actions run passes" 0 $SVC "$Q" "$QSHA"
+if printf '%s\n' "$out" | grep -qx '::add-mask::t1' && printf '%s\n' "$out" | grep -qx '::add-mask::t2'; then pass "shim mask: the shim masks t1 and t2 in the run's output"; else fail "shim mask: the shim masks t1 and t2 in the run's output" "$out"; fi
+# git helper: masks what it obtains, and fails printing nothing on an empty token
+echo 0 > "$TOKSTUB_COUNT"; export GIT_ENV_LOG=$T/git-env.log; : > "$GIT_ENV_LOG"
+TOKSTUB_N=9 GITHUB_ACTIONS="" PTH_GH_TOKEN_CMD="bash $T/tokstub" run "git helper: run passes" 0 $SVC "$Q" "$QSHA"
+helper=$(grep -A1 -- "^GIT_CONFIG_KEY_1=credential.https://github.com.helper" "$GIT_ENV_LOG" | sed -n 's/^GIT_CONFIG_VALUE_1=//p' | head -n 1)
+hm=$(PTH_MASK_FD=7 GITHUB_ACTIONS=true TOKSTUB_N=9 PTH_GH_TOKEN_CMD="bash $T/tokstub" bash -c "${helper#!} get" 7>"$T/mask7" 2>&1 >/dev/null)
+if [ "$(cat "$T/mask7")" = "::add-mask::t1" ] && [ -z "$hm" ]; then pass "git helper: mask line goes to the mask fd only, in Actions"; else fail "git helper: mask line goes to the mask fd only, in Actions" "mask: $(cat "$T/mask7") stderr: $hm"; fi
+hm=$(PTH_MASK_FD=7 GITHUB_ACTIONS="" TOKSTUB_N=9 PTH_GH_TOKEN_CMD="bash $T/tokstub" bash -c "${helper#!} get" 7>"$T/mask7" 2>&1 >/dev/null)
+if [ -z "$hm" ] && [ ! -s "$T/mask7" ]; then pass "git helper: no mask line outside Actions"; else fail "git helper: no mask line outside Actions" "$hm $(cat "$T/mask7")"; fi
+# no mask fd: the token is written nowhere (not to stderr either)
+hall=$(env -u PTH_MASK_FD GITHUB_ACTIONS=true TOKSTUB_N=9 PTH_GH_TOKEN_CMD="bash $T/tokstub" bash -c "${helper#!} get" 2>&1 >/dev/null)
+if [ -z "$hall" ]; then pass "git helper: no mask fd, nothing on stderr"; else fail "git helper: no mask fd, nothing on stderr" "$hall"; fi
+hout=$(PTH_GH_TOKEN_CMD="true" bash -c "${helper#!} get" 2>&1); hrc=$?
+if [ "$hrc" != 0 ] && [ -z "$hout" ]; then pass "git helper: empty token exits non-zero, prints nothing"; else fail "git helper: empty token exits non-zero, prints nothing" "rc=$hrc out=$hout"; fi
+unset GIT_ENV_LOG
+# the shim temp dir is removed on success and on failure
+TMPD=$T/tmpd; mkdir -p "$TMPD"
+TMPDIR=$TMPD PTH_GH_TOKEN_CMD="printf t0k" run "shim cleanup: success run passes" 0 $SVC "$Q" "$QSHA"
+if [ -z "$(find "$TMPD" -name gh)" ]; then pass "shim cleanup: no gh shim dir left after success"; else fail "shim cleanup: no gh shim dir left after success" "$(find "$TMPD" -name gh)"; fi
+TMPDIR=$TMPD FAKE_UP_EXIT=1 PTH_GH_TOKEN_CMD="printf t0k" run "shim cleanup: env:up failure exits 1" 1 $SVC "$Q" "$QSHA"
+if [ -z "$(find "$TMPD" -name gh)" ]; then pass "shim cleanup: no gh shim dir left after env:up failure"; else fail "shim cleanup: no gh shim dir left after env:up failure" "$(find "$TMPD" -name gh)"; fi
+TMPDIR=$TMPD FAKE_REF_EXIT=1 FAKE_REF_ERR="gh: Not Found (HTTP 404)" PTH_GH_TOKEN_CMD="printf t0k" run "shim cleanup: early exit 5" 5 $SVC "$Q" "$QSHA"
+if [ -z "$(find "$TMPD" -name gh)" ]; then pass "shim cleanup: no gh shim dir left after an early exit"; else fail "shim cleanup: no gh shim dir left after an early exit" "$(find "$TMPD" -name gh)"; fi
+unset GH_ENV_LOG TOKSTUB_COUNT
+
+# --- the mask channel: a high fd allocated by pth-sim.sh (PTH_MASK_FD), never fd 9, never stderr
+export TOKSTUB_COUNT=$T/tokstub.count; echo 0 > "$TOKSTUB_COUNT"
+# gh_token_fresh masks every token it exports, through PTH_MASK_FD, and prints nothing else
+mo=$(PTH_MASK_FD=7 GITHUB_ACTIONS=true PTH_GH_TOKEN_CMD="printf tx" bash -c ". '$HERE/gh-fresh.sh'; gh_token_fresh" 7>"$T/mask7" 2>&1)
+if [ "$(cat "$T/mask7")" = "::add-mask::tx" ] && [ -z "$mo" ]; then pass "mask fd: gh_token_fresh masks the token it exports, on the fd only"; else fail "mask fd: gh_token_fresh masks the token it exports, on the fd only" "mask=$(cat "$T/mask7") out=$mo"; fi
+mo=$(env -u PTH_MASK_FD GITHUB_ACTIONS=true PTH_GH_TOKEN_CMD="printf tx" bash -c ". '$HERE/gh-fresh.sh'; gh_token_fresh; echo rc=\$?" 2>&1)
+if [ "$mo" = "rc=0" ]; then pass "mask fd: gh_token_fresh with no mask fd writes the token nowhere"; else fail "mask fd: gh_token_fresh with no mask fd writes the token nowhere" "$mo"; fi
+# the shim with no mask fd: the token (t2, obtained only by that shim call) is in neither stdout nor stderr
+echo 0 > "$TOKSTUB_COUNT"
+FAKE_NPM_NOFD=1 TOKSTUB_N=5 GITHUB_ACTIONS=true PTH_GH_TOKEN_CMD="bash $T/tokstub" run "mask fd: no-fd shim run passes" 0 $SVC "$Q" "$QSHA"
+if [[ $out == *t2* ]]; then fail "mask fd: shim with no mask fd leaves t2 nowhere" "$out"; else pass "mask fd: shim with no mask fd leaves t2 nowhere"; fi
+# a child that uses fd 9 for its own lock sees nothing written to it
+echo 0 > "$TOKSTUB_COUNT"; : > "$T/lock9"
+FAKE_NPM_LOCK9=$T/lock9 TOKSTUB_N=5 GITHUB_ACTIONS=true PTH_GH_TOKEN_CMD="bash $T/tokstub" run "mask fd: lock-child run passes" 0 $SVC "$Q" "$QSHA"
+if [ ! -s "$T/lock9" ]; then pass "mask fd: fd 9 of a child stays empty (masks go to the high fd)"; else fail "mask fd: fd 9 of a child stays empty" "$(cat "$T/lock9")"; fi
+if printf '%s\n' "$out" | grep -qx '::add-mask::t2'; then pass "mask fd: the shim's mask still reaches the run output"; else fail "mask fd: the shim's mask still reaches the run output" "$out"; fi
+
+# --- git runs `!` helpers with /bin/sh (dash on Ubuntu: no fds above 9 in `>&N`): the helper must be POSIX
+# and write the mask through /dev/fd/N
+export TOKSTUB_COUNT=$T/tokstub.count; echo 0 > "$TOKSTUB_COUNT"
+if [ -x /bin/dash ]; then
+  : > "$T/mask20"
+  dout=$(PTH_MASK_FD=20 GITHUB_ACTIONS=true TOKSTUB_N=9 PTH_GH_TOKEN_CMD="bash $T/tokstub" /bin/dash -c "${helper#!} get" 20>"$T/mask20" 2>&1)
+  if [[ $dout == *username=x-access-token* && $dout == *password=t* && $dout != *add-mask* ]] && grep -qx '::add-mask::t[0-9]*' "$T/mask20"; then pass "dash: helper prints the credential and the mask lands on fd 20"; else fail "dash: helper prints the credential and the mask lands on fd 20" "out=$dout mask=$(cat "$T/mask20")"; fi
+else
+  echo "SKIP dash: /bin/dash not present (the dash helper test needs it)"
+fi
+# old-bash fallback: the highest free fd from 63 down to 10; none free -> unset, never fd 9 or lower
+r=$(bash -c ". '$HERE/gh-fresh.sh'; gh_alloc_mask_fd_scan; echo \"[\${PTH_MASK_FD-unset}]\"" 2>&1)
+if [ "$r" = "[63]" ]; then pass "fd scan: takes 63 when free"; else fail "fd scan: takes 63 when free" "$r"; fi
+fds=""; for i in $(seq 10 63); do fds="$fds $i>&2"; done
+r=$(eval "bash -c \". '$HERE/gh-fresh.sh'; gh_alloc_mask_fd_scan; echo \\\"[\\\${PTH_MASK_FD-unset}]\\\"\" $fds" 2>&1)
+if [ "$r" = "[unset]" ]; then pass "fd scan: none free from 63 to 10 leaves PTH_MASK_FD unset (no fd 9 or lower)"; else fail "fd scan: none free from 63 to 10 leaves PTH_MASK_FD unset" "$r"; fi
+fds=""; for i in $(seq 40 63); do fds="$fds $i>&2"; done
+r=$(eval "bash -c \". '$HERE/gh-fresh.sh'; gh_alloc_mask_fd_scan; echo \\\"[\\\${PTH_MASK_FD-unset}]\\\"\" $fds" 2>&1)
+if [ "$r" = "[39]" ]; then pass "fd scan: takes the highest free fd (39 with 40-63 busy)"; else fail "fd scan: takes the highest free fd" "$r"; fi
+
 exit $status
