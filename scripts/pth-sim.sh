@@ -201,20 +201,15 @@ if [ -n "${PTH_GH_TOKEN_CMD:-}" ]; then
   # The mask channel: a high fd on the run's stderr, exported by number, used by gh_token_fresh, the
   # gh shim and the git helper to print ::add-mask:: lines, and closed at exit. Never a fixed low fd
   # (a child may use fd 9 for its own lock). bash 4.1+ allocates it; older bash takes the highest free one.
-  if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 1) )); then
-    eval 'exec {PTH_MASK_FD}>&2'
-  else
-    for ((PTH_MASK_FD = 63; PTH_MASK_FD >= 10; PTH_MASK_FD--)); do [ -e "/dev/fd/$PTH_MASK_FD" ] || break; done
-    eval "exec $PTH_MASK_FD>&2"
-  fi
-  export PTH_MASK_FD
+  gh_alloc_mask_fd || true
+  [ -z "${PTH_MASK_FD:-}" ] || export PTH_MASK_FD
   gh_token_fresh || finish 2 "token command failed: PTH_GH_TOKEN_CMD exited non-zero or printed no token" "GitHub token unavailable"
   # A gh shim directory, first on PATH from here on: every gh call (this script, deployed-sha.sh,
   # pt-ref, env:up, npm test) gets a fresh token however long the run, because the shim runs the command and
   # execs the real gh (resolved once, here, to an absolute path, so the shim cannot call itself).
   real_gh=$(command -v gh) && [[ $real_gh == /* ]] || finish 2 "gh not found: PTH_GH_TOKEN_CMD is set and the stack phase needs a gh to wrap" "GitHub token unavailable"
   gh_shim_dir=$(mktemp -d) || finish 2 "cannot create the gh shim directory" "resolver error"
-  trap 'rm -f "$err"; rm -rf "${gh_shim_dir:?}"; eval "exec ${PTH_MASK_FD}>&-"' EXIT
+  trap 'rm -f "$err"; rm -rf "${gh_shim_dir:?}"; [ -z "${PTH_MASK_FD:-}" ] || eval "exec ${PTH_MASK_FD}>&-"' EXIT
   # The shim also masks each token it gets in Actions, on PTH_MASK_FD (the run's own stderr, past the
   # file the gh calls here redirect stderr to). No mask fd: no mask, and nothing else is written.
   printf '%s\n' '#!/usr/bin/env bash' \
@@ -236,7 +231,7 @@ if [ -n "${PTH_GH_TOKEN_CMD:-}" ]; then
   n=$((10#${GIT_CONFIG_COUNT:-0}))
   export "GIT_CONFIG_KEY_$n=credential.https://github.com.helper" "GIT_CONFIG_VALUE_$n="
   export "GIT_CONFIG_KEY_$((n + 1))=credential.https://github.com.helper"
-  export "GIT_CONFIG_VALUE_$((n + 1))=!f() { case \$1 in get) if [ -n \"\$PTH_GH_TOKEN_CMD\" ]; then p=\$(bash -c \"\$PTH_GH_TOKEN_CMD\" 2>/dev/null) || exit 1; else p=\$GH_TOKEN; fi; [ -n \"\$p\" ] || exit 1; if [ -n \"\$GITHUB_ACTIONS\" ] && [ -n \"\$PTH_MASK_FD\" ]; then { printf \"::add-mask::%s\\n\" \"\$p\" >&\"\$PTH_MASK_FD\"; } 2>/dev/null; fi; echo username=x-access-token; echo \"password=\$p\";; esac; }; f"
+  export "GIT_CONFIG_VALUE_$((n + 1))=!f() { case \$1 in get) if [ -n \"\$PTH_GH_TOKEN_CMD\" ]; then p=\$(bash -c \"\$PTH_GH_TOKEN_CMD\" 2>/dev/null) || exit 1; else p=\$GH_TOKEN; fi; [ -n \"\$p\" ] || exit 1; if [ -n \"\$GITHUB_ACTIONS\" ] && [ -n \"\$PTH_MASK_FD\" ]; then printf \"::add-mask::%s\\n\" \"\$p\" >>\"/dev/fd/\$PTH_MASK_FD\" 2>/dev/null; fi; echo username=x-access-token; echo \"password=\$p\";; esac; }; f"
   export GIT_CONFIG_COUNT=$((n + 2))
   unset n
 fi

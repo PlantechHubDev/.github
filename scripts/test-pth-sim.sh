@@ -630,4 +630,24 @@ FAKE_NPM_LOCK9=$T/lock9 TOKSTUB_N=5 GITHUB_ACTIONS=true PTH_GH_TOKEN_CMD="bash $
 if [ ! -s "$T/lock9" ]; then pass "mask fd: fd 9 of a child stays empty (masks go to the high fd)"; else fail "mask fd: fd 9 of a child stays empty" "$(cat "$T/lock9")"; fi
 if printf '%s\n' "$out" | grep -qx '::add-mask::t2'; then pass "mask fd: the shim's mask still reaches the run output"; else fail "mask fd: the shim's mask still reaches the run output" "$out"; fi
 
+# --- git runs `!` helpers with /bin/sh (dash on Ubuntu: no fds above 9 in `>&N`): the helper must be POSIX
+# and write the mask through /dev/fd/N
+export TOKSTUB_COUNT=$T/tokstub.count; echo 0 > "$TOKSTUB_COUNT"
+if [ -x /bin/dash ]; then
+  : > "$T/mask20"
+  dout=$(PTH_MASK_FD=20 GITHUB_ACTIONS=true TOKSTUB_N=9 PTH_GH_TOKEN_CMD="bash $T/tokstub" /bin/dash -c "${helper#!} get" 20>"$T/mask20" 2>&1)
+  if [[ $dout == *username=x-access-token* && $dout == *password=t* && $dout != *add-mask* ]] && grep -qx '::add-mask::t[0-9]*' "$T/mask20"; then pass "dash: helper prints the credential and the mask lands on fd 20"; else fail "dash: helper prints the credential and the mask lands on fd 20" "out=$dout mask=$(cat "$T/mask20")"; fi
+else
+  echo "SKIP dash: /bin/dash not present (the dash helper test needs it)"
+fi
+# old-bash fallback: the highest free fd from 63 down to 10; none free -> unset, never fd 9 or lower
+r=$(bash -c ". '$HERE/gh-fresh.sh'; gh_alloc_mask_fd_scan; echo \"[\${PTH_MASK_FD-unset}]\"" 2>&1)
+if [ "$r" = "[63]" ]; then pass "fd scan: takes 63 when free"; else fail "fd scan: takes 63 when free" "$r"; fi
+fds=""; for i in $(seq 10 63); do fds="$fds $i>&2"; done
+r=$(eval "bash -c \". '$HERE/gh-fresh.sh'; gh_alloc_mask_fd_scan; echo \\\"[\\\${PTH_MASK_FD-unset}]\\\"\" $fds" 2>&1)
+if [ "$r" = "[unset]" ]; then pass "fd scan: none free from 63 to 10 leaves PTH_MASK_FD unset (no fd 9 or lower)"; else fail "fd scan: none free from 63 to 10 leaves PTH_MASK_FD unset" "$r"; fi
+fds=""; for i in $(seq 40 63); do fds="$fds $i>&2"; done
+r=$(eval "bash -c \". '$HERE/gh-fresh.sh'; gh_alloc_mask_fd_scan; echo \\\"[\\\${PTH_MASK_FD-unset}]\\\"\" $fds" 2>&1)
+if [ "$r" = "[39]" ]; then pass "fd scan: takes the highest free fd (39 with 40-63 busy)"; else fail "fd scan: takes the highest free fd" "$r"; fi
+
 exit $status
