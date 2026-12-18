@@ -14,6 +14,8 @@ case "$1 ${2:-}" in "test "*|"run env:up") [ -z "${NPM_TOKEN_LOG:-}" ] || echo "
 echo "fake npm $*"
 case "$1 ${2:-}" in
   "test "*) [ -z "${NPM_ENV_LOG:-}" ] || echo "TEST PORTAL_REF=${PTH_PORTAL_REF:-}| TEST PTH_MCP=${PTH_MCP:-}|" >> "$NPM_ENV_LOG"
+           # FAKE_NPM_GH=1: the tests call gh (resolved through PATH, so a pth-sim.sh wrapper is used).
+           [ -z "${FAKE_NPM_GH:-}" ] || gh api repos/o/r/commits/abc >/dev/null
            if [ -n "${FAKE_TEST_SLEEP:-}" ]; then exec sleep "$FAKE_TEST_SLEEP"; fi; exit "${FAKE_TEST_EXIT:-0}" ;;
   "ci "*) exit "${FAKE_CI_EXIT:-0}" ;;
   "run env:up") [ -z "${NPM_ENV_LOG:-}" ] || echo "DOCKER_HOST=${DOCKER_HOST:-} PTH_DEMO_DIR=${PTH_DEMO_DIR:-} PTH_AWS_AUTH=${PTH_AWS_AUTH:-} AWS_PROFILE=${AWS_PROFILE:-} KEY=${AWS_ACCESS_KEY_ID:+set} PORTAL_REF=${PTH_PORTAL_REF:-}| PTH_MCP=${PTH_MCP:-}|" >> "$NPM_ENV_LOG"

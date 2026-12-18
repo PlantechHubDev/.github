@@ -199,6 +199,16 @@ err=$(mktemp); trap 'rm -f "$err"' EXIT
 . "$HERE/gh-fresh.sh"
 if [ -n "${PTH_GH_TOKEN_CMD:-}" ]; then
   gh_token_fresh || finish 2 "token command failed: PTH_GH_TOKEN_CMD exited non-zero or printed no token" "GitHub token unavailable"
+  # A gh shim directory for the stack phase (put first on PATH just before env:up): a gh call inside
+  # env:up or npm test gets a fresh token however long the run, because the shim runs the command and
+  # execs the real gh (resolved once, here, to an absolute path, so the shim cannot call itself).
+  real_gh=$(command -v gh) && [[ $real_gh == /* ]] || finish 2 "gh not found: PTH_GH_TOKEN_CMD is set and the stack phase needs a gh to wrap" "GitHub token unavailable"
+  gh_shim_dir=$(mktemp -d) || finish 2 "cannot create the gh shim directory" "resolver error"
+  trap 'rm -f "$err"; rm -rf "${gh_shim_dir:?}"' EXIT
+  printf '%s\n' '#!/usr/bin/env bash' \
+    't=$(bash -c "$PTH_GH_TOKEN_CMD" 2>/dev/null) && [ -n "$t" ] || { echo "gh: token command failed" >&2; exit 1; }' \
+    "GH_TOKEN=\$t exec $(printf '%q' "$real_gh") \"\$@\"" > "$gh_shim_dir/gh"
+  chmod +x "$gh_shim_dir/gh"
   # GH_TOKEN stays exported for the whole run, the stack phase included (platform-tests needs GitHub
   # read on its private repos during env:up), and is refreshed just before env:up and the tests.
   # git uses the same token through a process-scoped credential helper (git's credential helper, not
@@ -344,6 +354,7 @@ if [ "$portal" = 0 ]; then up_args=(--portal --prod-fleet --image "${short}=${ur
 elif [ "$portal_build" = image ]; then up_args=(--portal-image "${uri}@${digest}" --prod-fleet)
 else up_args=(--portal --prod-fleet); export PTH_PORTAL_REF="origin/$qbranch"; fi
 gh_token_fresh || { echo "pth-sim: token command failed before env:up" >&2; exit 2; }
+[ -z "${gh_shim_dir:-}" ] || export PATH="$gh_shim_dir:$PATH"
 pth_stack_phase env_up; up=1; npm run env:up -- "${up_args[@]}" && { pth_stack_phase tests; gh_token_fresh || { echo "pth-sim: token command failed before the tests" >&2; exit 2; }; npm test -- --allow-non-master; }; rc=$?
 # The run limit covers setup, env:up and the tests, not the teardown that follows.
 : > "$state/tested"

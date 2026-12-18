@@ -562,4 +562,21 @@ TOKSTUB_N=2 GITHUB_ACTIONS=true PTH_GH_TOKEN_CMD="bash $T/tokstub" run "refresh:
 if printf '%s\n' "$out" | grep -qx '::add-mask::t1' && printf '%s\n' "$out" | grep -qx '::add-mask::t2' && [ -z "$(printf '%s\n' "$out" | grep 't[12]' | grep -v '^::add-mask::t[12]$')" ]; then pass "refresh: in Actions both tokens are masked and only ::add-mask:: lines carry a token"; else fail "refresh: in Actions both tokens are masked and only ::add-mask:: lines carry a token" "$out"; fi
 unset GH_ENV_LOG GIT_ENV_LOG NPM_TOKEN_LOG TOKSTUB_COUNT
 
+# --- gh inside the stack phase (env:up, npm test) gets a fresh token too: a gh shim first on PATH
+export TOKSTUB_COUNT=$T/tokstub.count GH_ENV_LOG=$T/gh-env.log
+echo 0 > "$TOKSTUB_COUNT"; : > "$GH_ENV_LOG"
+# calls: 1 first fetch, 2 queue lookup, 3 deployed-sha, 4 before env:up, 5 before tests, 6 the shim's gh in npm test
+FAKE_NPM_GH=1 TOKSTUB_N=5 GITHUB_ACTIONS="" PTH_GH_TOKEN_CMD="bash $T/tokstub" run "shim: run passes" 0 $SVC "$Q" "$QSHA"
+if [ "$(tail -n 1 "$GH_ENV_LOG")" = "GH_TOKEN=t2" ]; then pass "shim: gh inside npm test sees the fresh token (t2)"; else fail "shim: gh inside npm test sees the fresh token (t2)" "$(cat "$GH_ENV_LOG")"; fi
+if [ "$(cat "$TOKSTUB_COUNT")" = 6 ]; then pass "shim: broker called once per gh call, no recursion (6 calls)"; else fail "shim: broker called once per gh call, no recursion" "calls: $(cat "$TOKSTUB_COUNT")"; fi
+if [[ $out == *t1* || $out == *t2* ]] || grep -qE 't1|t2' "$GITHUB_STEP_SUMMARY"; then fail "shim: no token printed" "$out"; else pass "shim: no token printed"; fi
+# unset: no wrapper, gh in npm test is the fake gh with no token
+: > "$GH_ENV_LOG"
+FAKE_NPM_GH=1 run "shim: unset, run passes" 0 $SVC "$Q" "$QSHA"
+if [ "$(tail -n 1 "$GH_ENV_LOG")" = "GH_TOKEN=unset" ]; then pass "shim: unset, gh in npm test gets no token"; else fail "shim: unset, gh in npm test gets no token" "$(cat "$GH_ENV_LOG")"; fi
+# no real gh: exit 2, nothing else runs
+out=$(PATH=/usr/bin:/bin PTH_GH_TOKEN_CMD="printf t0k" bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" 2>&1); code=$?
+if [ "$code" = 2 ] && [[ $out == *"gh not found"* ]]; then pass "shim: no gh on PATH exits 2 gh not found"; else fail "shim: no gh on PATH exits 2 gh not found" "exit $code: $out"; fi
+unset GH_ENV_LOG TOKSTUB_COUNT
+
 exit $status
