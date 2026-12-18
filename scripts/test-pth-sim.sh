@@ -593,10 +593,13 @@ if printf '%s\n' "$out" | grep -qx '::add-mask::t1' && printf '%s\n' "$out" | gr
 echo 0 > "$TOKSTUB_COUNT"; export GIT_ENV_LOG=$T/git-env.log; : > "$GIT_ENV_LOG"
 TOKSTUB_N=9 GITHUB_ACTIONS="" PTH_GH_TOKEN_CMD="bash $T/tokstub" run "git helper: run passes" 0 $SVC "$Q" "$QSHA"
 helper=$(grep -A1 -- "^GIT_CONFIG_KEY_1=credential.https://github.com.helper" "$GIT_ENV_LOG" | sed -n 's/^GIT_CONFIG_VALUE_1=//p' | head -n 1)
-hm=$(GITHUB_ACTIONS=true TOKSTUB_N=9 PTH_GH_TOKEN_CMD="bash $T/tokstub" bash -c "${helper#!} get" 2>&1 >/dev/null)
-if [ "$hm" = "::add-mask::t1" ]; then pass "git helper: stderr is exactly the mask line in Actions"; else fail "git helper: stderr is exactly the mask line in Actions" "stderr: $hm"; fi
-hm=$(GITHUB_ACTIONS="" TOKSTUB_N=9 PTH_GH_TOKEN_CMD="bash $T/tokstub" bash -c "${helper#!} get" 2>&1 >/dev/null)
-if [ -z "$hm" ]; then pass "git helper: no mask line outside Actions"; else fail "git helper: no mask line outside Actions" "$hm"; fi
+hm=$(PTH_MASK_FD=7 GITHUB_ACTIONS=true TOKSTUB_N=9 PTH_GH_TOKEN_CMD="bash $T/tokstub" bash -c "${helper#!} get" 7>"$T/mask7" 2>&1 >/dev/null)
+if [ "$(cat "$T/mask7")" = "::add-mask::t1" ] && [ -z "$hm" ]; then pass "git helper: mask line goes to the mask fd only, in Actions"; else fail "git helper: mask line goes to the mask fd only, in Actions" "mask: $(cat "$T/mask7") stderr: $hm"; fi
+hm=$(PTH_MASK_FD=7 GITHUB_ACTIONS="" TOKSTUB_N=9 PTH_GH_TOKEN_CMD="bash $T/tokstub" bash -c "${helper#!} get" 7>"$T/mask7" 2>&1 >/dev/null)
+if [ -z "$hm" ] && [ ! -s "$T/mask7" ]; then pass "git helper: no mask line outside Actions"; else fail "git helper: no mask line outside Actions" "$hm $(cat "$T/mask7")"; fi
+# no mask fd: the token is written nowhere (not to stderr either)
+hall=$(env -u PTH_MASK_FD GITHUB_ACTIONS=true TOKSTUB_N=9 PTH_GH_TOKEN_CMD="bash $T/tokstub" bash -c "${helper#!} get" 2>&1 >/dev/null)
+if [ -z "$hall" ]; then pass "git helper: no mask fd, nothing on stderr"; else fail "git helper: no mask fd, nothing on stderr" "$hall"; fi
 hout=$(PTH_GH_TOKEN_CMD="true" bash -c "${helper#!} get" 2>&1); hrc=$?
 if [ "$hrc" != 0 ] && [ -z "$hout" ]; then pass "git helper: empty token exits non-zero, prints nothing"; else fail "git helper: empty token exits non-zero, prints nothing" "rc=$hrc out=$hout"; fi
 unset GIT_ENV_LOG
@@ -609,5 +612,22 @@ if [ -z "$(find "$TMPD" -name gh)" ]; then pass "shim cleanup: no gh shim dir le
 TMPDIR=$TMPD FAKE_REF_EXIT=1 FAKE_REF_ERR="gh: Not Found (HTTP 404)" PTH_GH_TOKEN_CMD="printf t0k" run "shim cleanup: early exit 5" 5 $SVC "$Q" "$QSHA"
 if [ -z "$(find "$TMPD" -name gh)" ]; then pass "shim cleanup: no gh shim dir left after an early exit"; else fail "shim cleanup: no gh shim dir left after an early exit" "$(find "$TMPD" -name gh)"; fi
 unset GH_ENV_LOG TOKSTUB_COUNT
+
+# --- the mask channel: a high fd allocated by pth-sim.sh (PTH_MASK_FD), never fd 9, never stderr
+export TOKSTUB_COUNT=$T/tokstub.count; echo 0 > "$TOKSTUB_COUNT"
+# gh_token_fresh masks every token it exports, through PTH_MASK_FD, and prints nothing else
+mo=$(PTH_MASK_FD=7 GITHUB_ACTIONS=true PTH_GH_TOKEN_CMD="printf tx" bash -c ". '$HERE/gh-fresh.sh'; gh_token_fresh" 7>"$T/mask7" 2>&1)
+if [ "$(cat "$T/mask7")" = "::add-mask::tx" ] && [ -z "$mo" ]; then pass "mask fd: gh_token_fresh masks the token it exports, on the fd only"; else fail "mask fd: gh_token_fresh masks the token it exports, on the fd only" "mask=$(cat "$T/mask7") out=$mo"; fi
+mo=$(env -u PTH_MASK_FD GITHUB_ACTIONS=true PTH_GH_TOKEN_CMD="printf tx" bash -c ". '$HERE/gh-fresh.sh'; gh_token_fresh; echo rc=\$?" 2>&1)
+if [ "$mo" = "rc=0" ]; then pass "mask fd: gh_token_fresh with no mask fd writes the token nowhere"; else fail "mask fd: gh_token_fresh with no mask fd writes the token nowhere" "$mo"; fi
+# the shim with no mask fd: the token (t2, obtained only by that shim call) is in neither stdout nor stderr
+echo 0 > "$TOKSTUB_COUNT"
+FAKE_NPM_NOFD=1 TOKSTUB_N=5 GITHUB_ACTIONS=true PTH_GH_TOKEN_CMD="bash $T/tokstub" run "mask fd: no-fd shim run passes" 0 $SVC "$Q" "$QSHA"
+if [[ $out == *t2* ]]; then fail "mask fd: shim with no mask fd leaves t2 nowhere" "$out"; else pass "mask fd: shim with no mask fd leaves t2 nowhere"; fi
+# a child that uses fd 9 for its own lock sees nothing written to it
+echo 0 > "$TOKSTUB_COUNT"; : > "$T/lock9"
+FAKE_NPM_LOCK9=$T/lock9 TOKSTUB_N=5 GITHUB_ACTIONS=true PTH_GH_TOKEN_CMD="bash $T/tokstub" run "mask fd: lock-child run passes" 0 $SVC "$Q" "$QSHA"
+if [ ! -s "$T/lock9" ]; then pass "mask fd: fd 9 of a child stays empty (masks go to the high fd)"; else fail "mask fd: fd 9 of a child stays empty" "$(cat "$T/lock9")"; fi
+if printf '%s\n' "$out" | grep -qx '::add-mask::t2'; then pass "mask fd: the shim's mask still reaches the run output"; else fail "mask fd: the shim's mask still reaches the run output" "$out"; fi
 
 exit $status
