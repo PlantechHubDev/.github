@@ -471,7 +471,7 @@ if [[ $out == *t0k* ]] || grep -q t0k "$GITHUB_STEP_SUMMARY"; then fail "tokenCm
 # In Actions the script prints one ::add-mask::<token> line (the runner consumes and hides it);
 # that is the only line with the token, and the summary never has it.
 GITHUB_ACTIONS=true PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd: in Actions, run passes" 0 $SVC "$Q" "$QSHA"
-if [ "$(printf '%s\n' "$out" | grep -c t0k)" = 1 ] && [ "$(printf '%s\n' "$out" | grep t0k)" = "::add-mask::t0k" ]; then pass "tokenCmd: in Actions, only line with the token is ::add-mask::<token>"; else fail "tokenCmd: in Actions, only line with the token is ::add-mask::<token>" "$out"; fi
+if printf '%s\n' "$out" | grep -qx '::add-mask::t0k' && [ -z "$(printf '%s\n' "$out" | grep t0k | grep -vx '::add-mask::t0k')" ]; then pass "tokenCmd: in Actions, every line with the token is ::add-mask::<token>"; else fail "tokenCmd: in Actions, every line with the token is ::add-mask::<token>" "$out"; fi
 if grep -q t0k "$GITHUB_STEP_SUMMARY"; then fail "tokenCmd: in Actions, token not in the summary" "$(cat "$GITHUB_STEP_SUMMARY")"; else pass "tokenCmd: in Actions, token not in the summary"; fi
 GITHUB_ACTIONS="" PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd: outside Actions, no mask line" 0 $SVC "$Q" "$QSHA"
 if [[ $out == *add-mask* ]]; then fail "tokenCmd: outside Actions, no mask line" "$out"; else pass "tokenCmd: outside Actions, no mask line text"; fi
@@ -577,6 +577,37 @@ if [ "$(tail -n 1 "$GH_ENV_LOG")" = "GH_TOKEN=unset" ]; then pass "shim: unset, 
 # no real gh: exit 2, nothing else runs
 out=$(PATH=/usr/bin:/bin PTH_GH_TOKEN_CMD="printf t0k" bash "$HERE/pth-sim.sh" $SVC "$Q" "$QSHA" 2>&1); code=$?
 if [ "$code" = 2 ] && [[ $out == *"gh not found"* ]]; then pass "shim: no gh on PATH exits 2 gh not found"; else fail "shim: no gh on PATH exits 2 gh not found" "exit $code: $out"; fi
+unset GH_ENV_LOG TOKSTUB_COUNT
+
+# --- the gh shim is on PATH from step 1a: pt-ref and every later gh call get a fresh token
+export TOKSTUB_COUNT=$T/tokstub.count GH_ENV_LOG=$T/gh-env.log
+echo 0 > "$TOKSTUB_COUNT"; : > "$GH_ENV_LOG"
+# broker calls: 1 first fetch, 2 queue lookup (shim), 3 deployed-sha.sh's gh (shim), 4 pt-ref's gh (shim)
+FAKE_PTREF_GH=1 TOKSTUB_N=3 GITHUB_ACTIONS="" PTH_GH_TOKEN_CMD="bash $T/tokstub" run "shim early: run passes" 0 $SVC "$Q" "$QSHA"
+if [ "$(sed -n 2p "$GH_ENV_LOG")" = "GH_TOKEN=t1" ] && [ "$(sed -n 3p "$GH_ENV_LOG")" = "GH_TOKEN=t2" ]; then pass "shim early: gh in pt-ref gets a fresh token (t2)"; else fail "shim early: gh in pt-ref gets a fresh token (t2)" "$(cat "$GH_ENV_LOG")"; fi
+# every token the shim obtains is masked in Actions (stderr of the run, past any 2>file on the gh call)
+echo 0 > "$TOKSTUB_COUNT"
+FAKE_PTREF_GH=1 TOKSTUB_N=3 GITHUB_ACTIONS=true PTH_GH_TOKEN_CMD="bash $T/tokstub" run "shim mask: in Actions run passes" 0 $SVC "$Q" "$QSHA"
+if printf '%s\n' "$out" | grep -qx '::add-mask::t1' && printf '%s\n' "$out" | grep -qx '::add-mask::t2'; then pass "shim mask: the shim masks t1 and t2 in the run's output"; else fail "shim mask: the shim masks t1 and t2 in the run's output" "$out"; fi
+# git helper: masks what it obtains, and fails printing nothing on an empty token
+echo 0 > "$TOKSTUB_COUNT"; export GIT_ENV_LOG=$T/git-env.log; : > "$GIT_ENV_LOG"
+TOKSTUB_N=9 GITHUB_ACTIONS="" PTH_GH_TOKEN_CMD="bash $T/tokstub" run "git helper: run passes" 0 $SVC "$Q" "$QSHA"
+helper=$(grep -A1 -- "^GIT_CONFIG_KEY_1=credential.https://github.com.helper" "$GIT_ENV_LOG" | sed -n 's/^GIT_CONFIG_VALUE_1=//p' | head -n 1)
+hm=$(GITHUB_ACTIONS=true TOKSTUB_N=9 PTH_GH_TOKEN_CMD="bash $T/tokstub" bash -c "${helper#!} get" 2>&1 >/dev/null)
+if [ "$hm" = "::add-mask::t1" ]; then pass "git helper: stderr is exactly the mask line in Actions"; else fail "git helper: stderr is exactly the mask line in Actions" "stderr: $hm"; fi
+hm=$(GITHUB_ACTIONS="" TOKSTUB_N=9 PTH_GH_TOKEN_CMD="bash $T/tokstub" bash -c "${helper#!} get" 2>&1 >/dev/null)
+if [ -z "$hm" ]; then pass "git helper: no mask line outside Actions"; else fail "git helper: no mask line outside Actions" "$hm"; fi
+hout=$(PTH_GH_TOKEN_CMD="true" bash -c "${helper#!} get" 2>&1); hrc=$?
+if [ "$hrc" != 0 ] && [ -z "$hout" ]; then pass "git helper: empty token exits non-zero, prints nothing"; else fail "git helper: empty token exits non-zero, prints nothing" "rc=$hrc out=$hout"; fi
+unset GIT_ENV_LOG
+# the shim temp dir is removed on success and on failure
+TMPD=$T/tmpd; mkdir -p "$TMPD"
+TMPDIR=$TMPD PTH_GH_TOKEN_CMD="printf t0k" run "shim cleanup: success run passes" 0 $SVC "$Q" "$QSHA"
+if [ -z "$(find "$TMPD" -name gh)" ]; then pass "shim cleanup: no gh shim dir left after success"; else fail "shim cleanup: no gh shim dir left after success" "$(find "$TMPD" -name gh)"; fi
+TMPDIR=$TMPD FAKE_UP_EXIT=1 PTH_GH_TOKEN_CMD="printf t0k" run "shim cleanup: env:up failure exits 1" 1 $SVC "$Q" "$QSHA"
+if [ -z "$(find "$TMPD" -name gh)" ]; then pass "shim cleanup: no gh shim dir left after env:up failure"; else fail "shim cleanup: no gh shim dir left after env:up failure" "$(find "$TMPD" -name gh)"; fi
+TMPDIR=$TMPD FAKE_REF_EXIT=1 FAKE_REF_ERR="gh: Not Found (HTTP 404)" PTH_GH_TOKEN_CMD="printf t0k" run "shim cleanup: early exit 5" 5 $SVC "$Q" "$QSHA"
+if [ -z "$(find "$TMPD" -name gh)" ]; then pass "shim cleanup: no gh shim dir left after an early exit"; else fail "shim cleanup: no gh shim dir left after an early exit" "$(find "$TMPD" -name gh)"; fi
 unset GH_ENV_LOG TOKSTUB_COUNT
 
 exit $status
