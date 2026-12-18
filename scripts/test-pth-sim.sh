@@ -494,18 +494,33 @@ PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd git: set, run passes" 0 $SVC "$Q" "$
 logs "tokenCmd git: credential helper key set" "$GIT_ENV_LOG" "=credential.https://github.com.helper"
 logs "tokenCmd git: helper reads GH_TOKEN at call time" "$GIT_ENV_LOG" 'GH_TOKEN'
 nologs "tokenCmd git: token value not in the git config" "$GIT_ENV_LOG" "t0k"
-helper=$(grep -m1 -A1 -- "=credential.https://github.com.helper" "$GIT_ENV_LOG" | sed -n 's/^GIT_CONFIG_VALUE_[0-9]*=//p')
-hout=$(GH_TOKEN=t0k bash -c "${helper#!}" 2>&1)
+helper=$(grep -m1 -A1 -- "^GIT_CONFIG_KEY_1=credential.https://github.com.helper" "$GIT_ENV_LOG" | sed -n 's/^GIT_CONFIG_VALUE_1=//p')
+hout=$(GH_TOKEN=t0k bash -c "${helper#!} get" 2>&1)
 if [[ $hout == *username=x-access-token* && $hout == *password=t0k* ]]; then pass "tokenCmd git: helper prints the credential from GH_TOKEN"; else fail "tokenCmd git: helper prints the credential from GH_TOKEN" "helper '$helper' printed: $hout"; fi
+for verb in store erase; do
+  vout=$(GH_TOKEN=t0k bash -c "${helper#!} $verb" 2>&1)
+  if [ -z "$vout" ]; then pass "tokenCmd git: helper prints nothing for $verb"; else fail "tokenCmd git: helper prints nothing for $verb" "printed: $vout"; fi
+done
+# the first entry clears earlier helpers (empty value), the second sets ours
+first=$(grep -m1 -n -- "^GIT_CONFIG_KEY_0=credential.https://github.com.helper$" "$GIT_ENV_LOG" | cut -d: -f1)
+if [ -n "$first" ] && [ "$(sed -n "$((first+1))p" "$GIT_ENV_LOG")" = "GIT_CONFIG_VALUE_0=" ] && grep -q "^GIT_CONFIG_KEY_1=credential.https://github.com.helper$" "$GIT_ENV_LOG"; then pass "tokenCmd git: empty reset entry comes first, helper second"; else fail "tokenCmd git: empty reset entry comes first, helper second" "$(cat "$GIT_ENV_LOG")"; fi
 if [[ $out == *t0k* ]] || grep -q t0k "$GITHUB_STEP_SUMMARY"; then fail "tokenCmd git: token not in output or summary" "$out"; else pass "tokenCmd git: token not in output or summary"; fi
 : > "$GIT_ENV_LOG"
 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=x.y GIT_CONFIG_VALUE_0=z PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd git: existing GIT_CONFIG_COUNT" 0 $SVC "$Q" "$QSHA"
 logs "tokenCmd git: existing entry kept" "$GIT_ENV_LOG" "GIT_CONFIG_KEY_0=x.y"
-logs "tokenCmd git: helper appended after it" "$GIT_ENV_LOG" "GIT_CONFIG_KEY_1=credential.https://github.com.helper"
+logs "tokenCmd git: reset entry appended after it" "$GIT_ENV_LOG" "GIT_CONFIG_KEY_1=credential.https://github.com.helper"
+logs "tokenCmd git: reset entry has an empty value" "$GIT_ENV_LOG" "GIT_CONFIG_VALUE_1="
+logs "tokenCmd git: helper entry follows the reset" "$GIT_ENV_LOG" "GIT_CONFIG_KEY_2=credential.https://github.com.helper"
+logs "tokenCmd git: count is old + 2" "$GIT_ENV_LOG" "GIT_CONFIG_COUNT=3"
 : > "$GIT_ENV_LOG"
 run "tokenCmd git: unset, no GIT_CONFIG added" 0 $SVC "$Q" "$QSHA"
 logs "tokenCmd git: unset, count untouched" "$GIT_ENV_LOG" "GIT_CONFIG_COUNT=unset"
 nologs "tokenCmd git: unset, no helper" "$GIT_ENV_LOG" "credential"
+for bad in abc -1 "1 2" ""; do
+  : > "$GIT_ENV_LOG"
+  GIT_CONFIG_COUNT=$bad PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd git: GIT_CONFIG_COUNT='$bad' exits 2" 2 $SVC "$Q" "$QSHA"
+  if [ -n "$bad" ]; then has "tokenCmd git: bad GIT_CONFIG_COUNT '$bad' says so" "GIT_CONFIG_COUNT"; fi
+done
 unset GIT_ENV_LOG
 
 exit $status

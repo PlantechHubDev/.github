@@ -205,11 +205,16 @@ if [ -n "${PTH_GH_TOKEN_CMD:-}" ]; then
   # its private repos during env:up.
   # git uses the same token through a process-scoped credential helper (git's credential helper, not
   # GH_TOKEN, authenticates the fetch and clones of private repos). The helper reads GH_TOKEN when git
-  # calls it; the token value is never in the config. Appends to any GIT_CONFIG_* already set.
-  n=${GIT_CONFIG_COUNT:-0}
-  export "GIT_CONFIG_KEY_$n=credential.https://github.com.helper"
-  export "GIT_CONFIG_VALUE_$n=!f() { echo username=x-access-token; echo \"password=\$GH_TOKEN\"; }; f"
-  export GIT_CONFIG_COUNT=$((n + 1))
+  # calls it, only for `get`; the token value is never in the config. Appends to any GIT_CONFIG_*
+  # already set. An empty-valued entry first clears helpers from system or global config, then ours.
+  if [ -n "${GIT_CONFIG_COUNT+set}" ] && ! [[ ${GIT_CONFIG_COUNT} =~ ^[0-9]+$ ]]; then
+    finish 2 "GIT_CONFIG_COUNT must be a non-negative whole number to add the git credential helper (got '${GIT_CONFIG_COUNT}')" "GitHub token unavailable"
+  fi
+  n=$((10#${GIT_CONFIG_COUNT:-0}))
+  export "GIT_CONFIG_KEY_$n=credential.https://github.com.helper" "GIT_CONFIG_VALUE_$n="
+  export "GIT_CONFIG_KEY_$((n + 1))=credential.https://github.com.helper"
+  export "GIT_CONFIG_VALUE_$((n + 1))=!f() { case \$1 in get) echo username=x-access-token; echo \"password=\$GH_TOKEN\";; esac; }; f"
+  export GIT_CONFIG_COUNT=$((n + 2))
   unset n
 fi
 
