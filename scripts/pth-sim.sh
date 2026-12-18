@@ -16,6 +16,11 @@
 #   PTH_PT_DIR                path of the platform-tests clone (worktrees go in its .worktrees/)
 #   PTH_DEMO_DIR              the demo checkout platform-tests builds the portal from
 #   PTH_DOCKER_HOST           the Docker daemon socket, as a DOCKER_HOST value
+# Optional:
+#   PTH_GH_TOKEN_CMD          a command printing a short-lived GitHub token on stdout (the EC2 sim
+#                             pool's broker). Used as GH_TOKEN for every gh call and as git's
+#                             credential for github.com (step 1a); a failing or empty command is exit 2
+#                             "token command failed". Unset: gh and git use the runner's own login.
 #
 # Portal mode (PTH_PORTAL_IMAGE=true, set by pth-sim.yml's portal-image input): <service> is the
 # portal's repo and ECR name, which need not end in -service, and there is no <short> name, so the
@@ -81,7 +86,6 @@
 #      the test budget. A watchdog stops the run when the limit passes (exit 6). The job's own
 #      timeout-minutes in pth-sim.yml is only a backstop for the wait. A cancel or timeout says
 #      in the log whether the run was waiting for a stack or testing.
-#   PTH_GH_TOKEN_CMD (optional): see step 1a in the code: a command printing a GitHub token, used as GH_TOKEN for every gh call; exit 2 "token command failed" when it fails.
 #   6. A markdown summary to $GITHUB_STEP_SUMMARY (service, queue sha, deployed sha,
 #      platform-tests commit, result).
 #
@@ -192,11 +196,21 @@ err=$(mktemp); trap 'rm -f "$err"' EXIT
 # here echoes it, and in Actions it is masked.
 if [ -n "${PTH_GH_TOKEN_CMD:-}" ]; then
   if ! tok=$(bash -c "$PTH_GH_TOKEN_CMD" 2>/dev/null) || [ -z "$tok" ]; then
-    finish 2 "token command failed: PTH_GH_TOKEN_CMD exited non-zero or printed no token" "resolver error"
+    finish 2 "token command failed: PTH_GH_TOKEN_CMD exited non-zero or printed no token" "GitHub token unavailable"
   fi
   [ -z "${GITHUB_ACTIONS:-}" ] || printf '::add-mask::%s\n' "$tok"
   export GH_TOKEN=$tok
   unset tok
+  # Left exported for the whole run, the stack phase included: platform-tests needs GitHub read on
+  # its private repos during env:up.
+  # git uses the same token through a process-scoped credential helper (git's credential helper, not
+  # GH_TOKEN, authenticates the fetch and clones of private repos). The helper reads GH_TOKEN when git
+  # calls it; the token value is never in the config. Appends to any GIT_CONFIG_* already set.
+  n=${GIT_CONFIG_COUNT:-0}
+  export "GIT_CONFIG_KEY_$n=credential.https://github.com.helper"
+  export "GIT_CONFIG_VALUE_$n=!f() { echo username=x-access-token; echo \"password=\$GH_TOKEN\"; }; f"
+  export GIT_CONFIG_COUNT=$((n + 1))
+  unset n
 fi
 
 # --- 1b. the queue entry still exists. A job that waited for an offline or asleep runner must not start a

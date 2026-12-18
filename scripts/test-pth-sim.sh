@@ -460,7 +460,7 @@ has "firstReleaseQueueDigestUnknown: ECR check still runs" "not an image in $MCP
 roleenv FAKE_NO_TASKS=1 FAKE_DESIRED=0 FAKE_SERVICE=$MCP GITHUB_REPOSITORY=PlantechHubDev/$MCP bash "$HERE/pth-sim.sh" $MCP "$Q" "$QSHA" > "$T/role.out" 2>&1; code=$?
 same "firstReleaseRole: role credentials, exits 0" "$code" 0
 
-# --- PTH_GH_TOKEN_CMD (K4): a command printing a GitHub token; every gh call gets it as GH_TOKEN
+# --- PTH_GH_TOKEN_CMD (K3): a command printing a GitHub token; every gh call gets it as GH_TOKEN
 export GH_ENV_LOG=$T/gh-env.log
 unset GH_TOKEN PTH_GH_TOKEN_CMD
 PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd: set, run passes" 0 $SVC "$Q" "$QSHA"
@@ -470,6 +470,7 @@ if [[ $out == *t0k* ]] || grep -q t0k "$GITHUB_STEP_SUMMARY"; then fail "tokenCm
 : > "$GH_ENV_LOG"
 PTH_GH_TOKEN_CMD="echo boom-secret-t0k >&2; exit 1" run "tokenCmd: failing command exits 2" 2 $SVC "$Q" "$QSHA"
 has "tokenCmd: failing command says so" "token command failed"
+logs "tokenCmd: failing command, summary says GitHub token unavailable" "$GITHUB_STEP_SUMMARY" "GitHub token unavailable"
 last "tokenCmd: failing command, RESULT 2 is the last line" "RESULT 2"
 empty "tokenCmd: failing command, no gh call" "$GH_LOG"
 empty "tokenCmd: failing command, no aws call" "$AWS_LOG"
@@ -484,5 +485,27 @@ nologs "tokenCmd: unset, gh saw no token value" "$GH_ENV_LOG" "GH_TOKEN=t"
 GH_TOKEN=ambient run "tokenCmd: unset keeps an ambient GH_TOKEN" 0 $SVC "$Q" "$QSHA"
 logs "tokenCmd: unset, ambient GH_TOKEN reaches gh" "$GH_ENV_LOG" "GH_TOKEN=ambient"
 unset GH_ENV_LOG
+
+# git authenticates with the same token: a process-scoped credential helper in GIT_CONFIG_*, which
+# reads GH_TOKEN when git calls it; the token value is never in the config.
+export GIT_ENV_LOG=$T/git-env.log
+: > "$GIT_ENV_LOG"
+PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd git: set, run passes" 0 $SVC "$Q" "$QSHA"
+logs "tokenCmd git: credential helper key set" "$GIT_ENV_LOG" "=credential.https://github.com.helper"
+logs "tokenCmd git: helper reads GH_TOKEN at call time" "$GIT_ENV_LOG" 'GH_TOKEN'
+nologs "tokenCmd git: token value not in the git config" "$GIT_ENV_LOG" "t0k"
+helper=$(grep -m1 -A1 -- "=credential.https://github.com.helper" "$GIT_ENV_LOG" | sed -n 's/^GIT_CONFIG_VALUE_[0-9]*=//p')
+hout=$(GH_TOKEN=t0k bash -c "${helper#!}" 2>&1)
+if [[ $hout == *username=x-access-token* && $hout == *password=t0k* ]]; then pass "tokenCmd git: helper prints the credential from GH_TOKEN"; else fail "tokenCmd git: helper prints the credential from GH_TOKEN" "helper '$helper' printed: $hout"; fi
+if [[ $out == *t0k* ]] || grep -q t0k "$GITHUB_STEP_SUMMARY"; then fail "tokenCmd git: token not in output or summary" "$out"; else pass "tokenCmd git: token not in output or summary"; fi
+: > "$GIT_ENV_LOG"
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=x.y GIT_CONFIG_VALUE_0=z PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd git: existing GIT_CONFIG_COUNT" 0 $SVC "$Q" "$QSHA"
+logs "tokenCmd git: existing entry kept" "$GIT_ENV_LOG" "GIT_CONFIG_KEY_0=x.y"
+logs "tokenCmd git: helper appended after it" "$GIT_ENV_LOG" "GIT_CONFIG_KEY_1=credential.https://github.com.helper"
+: > "$GIT_ENV_LOG"
+run "tokenCmd git: unset, no GIT_CONFIG added" 0 $SVC "$Q" "$QSHA"
+logs "tokenCmd git: unset, count untouched" "$GIT_ENV_LOG" "GIT_CONFIG_COUNT=unset"
+nologs "tokenCmd git: unset, no helper" "$GIT_ENV_LOG" "credential"
+unset GIT_ENV_LOG
 
 exit $status

@@ -120,7 +120,7 @@ on:
         required: false
         default: false
       runs-on:
-        description: 'JSON array of runner labels for the job (contract K3). The default keeps the self-hosted pth-test runner; a caller on the EC2 sim pool passes that pool''s labels.'
+        description: 'JSON array of runner labels for the job (contract K4). The default keeps the self-hosted pth-test runner; a caller on the EC2 sim pool passes that pool''s labels.'
         type: string
         required: false
         default: '["self-hosted","pth-test"]'
