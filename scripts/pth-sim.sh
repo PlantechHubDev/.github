@@ -81,6 +81,7 @@
 #      the test budget. A watchdog stops the run when the limit passes (exit 6). The job's own
 #      timeout-minutes in pth-sim.yml is only a backstop for the wait. A cancel or timeout says
 #      in the log whether the run was waiting for a stack or testing.
+#   PTH_GH_TOKEN_CMD (optional): see step 1a in the code: a command printing a GitHub token, used as GH_TOKEN for every gh call; exit 2 "token command failed" when it fails.
 #   6. A markdown summary to $GITHUB_STEP_SUMMARY (service, queue sha, deployed sha,
 #      platform-tests commit, result).
 #
@@ -183,6 +184,20 @@ if [ "${PTH_AWS_AUTH:-}" = env ] && { [ -z "${AWS_ACCESS_KEY_ID:-}" ] || [ -z "$
 fi
 
 err=$(mktemp); trap 'rm -f "$err"' EXIT
+
+# --- 1a. GitHub token (optional). PTH_GH_TOKEN_CMD, a runner variable, is a command that prints a
+# short-lived GitHub token on stdout (the EC2 sim pool's broker); it becomes GH_TOKEN, which gh
+# reads, for every gh call below (1b here, and deployed-sha.sh). Unset: gh runs as it does today,
+# on the runner's own login. The token is never printed: the command's stderr is dropped, nothing
+# here echoes it, and in Actions it is masked.
+if [ -n "${PTH_GH_TOKEN_CMD:-}" ]; then
+  if ! tok=$(bash -c "$PTH_GH_TOKEN_CMD" 2>/dev/null) || [ -z "$tok" ]; then
+    finish 2 "token command failed: PTH_GH_TOKEN_CMD exited non-zero or printed no token" "resolver error"
+  fi
+  [ -z "${GITHUB_ACTIONS:-}" ] || printf '::add-mask::%s\n' "$tok"
+  export GH_TOKEN=$tok
+  unset tok
+fi
 
 # --- 1b. the queue entry still exists. A job that waited for an offline or asleep runner must not start a
 # stale simulation: once the queue drops the entry (it failed, timed out or was removed), its

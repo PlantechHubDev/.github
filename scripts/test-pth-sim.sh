@@ -460,4 +460,29 @@ has "firstReleaseQueueDigestUnknown: ECR check still runs" "not an image in $MCP
 roleenv FAKE_NO_TASKS=1 FAKE_DESIRED=0 FAKE_SERVICE=$MCP GITHUB_REPOSITORY=PlantechHubDev/$MCP bash "$HERE/pth-sim.sh" $MCP "$Q" "$QSHA" > "$T/role.out" 2>&1; code=$?
 same "firstReleaseRole: role credentials, exits 0" "$code" 0
 
+# --- PTH_GH_TOKEN_CMD (K4): a command printing a GitHub token; every gh call gets it as GH_TOKEN
+export GH_ENV_LOG=$T/gh-env.log
+unset GH_TOKEN PTH_GH_TOKEN_CMD
+PTH_GH_TOKEN_CMD="printf t0k" run "tokenCmd: set, run passes" 0 $SVC "$Q" "$QSHA"
+logs "tokenCmd: gh calls get GH_TOKEN=t0k" "$GH_ENV_LOG" "GH_TOKEN=t0k"
+nologs "tokenCmd: no gh call without the token" "$GH_ENV_LOG" "GH_TOKEN=unset"
+if [[ $out == *t0k* ]] || grep -q t0k "$GITHUB_STEP_SUMMARY"; then fail "tokenCmd: token never in output or summary" "$out"; else pass "tokenCmd: token never in output or summary"; fi
+: > "$GH_ENV_LOG"
+PTH_GH_TOKEN_CMD="echo boom-secret-t0k >&2; exit 1" run "tokenCmd: failing command exits 2" 2 $SVC "$Q" "$QSHA"
+has "tokenCmd: failing command says so" "token command failed"
+last "tokenCmd: failing command, RESULT 2 is the last line" "RESULT 2"
+empty "tokenCmd: failing command, no gh call" "$GH_LOG"
+empty "tokenCmd: failing command, no aws call" "$AWS_LOG"
+if [[ $out == *boom-secret* ]]; then fail "tokenCmd: failing command's output not echoed" "$out"; else pass "tokenCmd: failing command's output not echoed"; fi
+PTH_GH_TOKEN_CMD="true" run "tokenCmd: empty token exits 2" 2 $SVC "$Q" "$QSHA"
+has "tokenCmd: empty token says so" "token command failed"
+: > "$GH_ENV_LOG"
+run "tokenCmd: unset, gh runs without GH_TOKEN" 0 $SVC "$Q" "$QSHA"
+logs "tokenCmd: unset, gh saw no GH_TOKEN" "$GH_ENV_LOG" "GH_TOKEN=unset"
+nologs "tokenCmd: unset, gh saw no token value" "$GH_ENV_LOG" "GH_TOKEN=t"
+: > "$GH_ENV_LOG"
+GH_TOKEN=ambient run "tokenCmd: unset keeps an ambient GH_TOKEN" 0 $SVC "$Q" "$QSHA"
+logs "tokenCmd: unset, ambient GH_TOKEN reaches gh" "$GH_ENV_LOG" "GH_TOKEN=ambient"
+unset GH_ENV_LOG
+
 exit $status

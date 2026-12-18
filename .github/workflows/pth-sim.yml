@@ -16,6 +16,12 @@
 #       checks-ref: vX.Y.Z   # the same tag, so the job runs this tag's scripts
 #       aws-role-arn: ${{ vars.PTH_SIM_ROLE_ARN }}   # optional; empty = the runner's SSO profile
 #
+# Runner choice: the optional runs-on input (a JSON array of labels, default
+# '["self-hosted","pth-test"]') picks the runner. Runner variable PTH_GH_TOKEN_CMD (optional): a
+# command that prints a short-lived GitHub token on stdout (the EC2 sim pool's broker). When set,
+# scripts/pth-sim.sh uses it as GH_TOKEN for every gh call, masked in logs; if it fails the run
+# exits 2 "token command failed". Unset (the pth-test runner): gh uses the runner's own login.
+#
 # Portal mode (portal-image: true): service-name is the portal's repo and ECR name (it need not end
 # in -service), ecs-service is required (the portal's name gives no {short} for the runner's
 # template), and portal-build picks how the stack gets the portal: source (the default) runs
@@ -113,6 +119,11 @@ on:
         type: boolean
         required: false
         default: false
+      runs-on:
+        description: 'JSON array of runner labels for the job (contract K3). The default keeps the self-hosted pth-test runner; a caller on the EC2 sim pool passes that pool''s labels.'
+        type: string
+        required: false
+        default: '["self-hosted","pth-test"]'
       portal-build:
         description: Portal mode only (else a usage error). source (empty means source) builds the portal from the queue commit on the stack (env:up --portal --prod-fleet, PTH_PORTAL_REF=origin/<queue branch>); image runs the queue image by digest (env:up --portal-image <uri>@<digest> --prod-fleet).
         type: string
@@ -127,7 +138,7 @@ jobs:
     name: pth-sim
     # Never dispatched to the pth-test runner outside the merge queue.
     if: github.event_name == 'merge_group'
-    runs-on: [self-hosted, pth-test]
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
     # Backstop for the wait for a stack; the 150-minute run limit counts from the lease (see above).
     timeout-minutes: 175
     permissions:
