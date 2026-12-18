@@ -531,4 +531,35 @@ for bad in abc -1 "1 2" ""; do
 done
 unset GIT_ENV_LOG
 
+# --- long runs (K3): the token command returns a token valid for 10+ more minutes and refetches by
+# itself, so it is called on each use. The stub returns t1 for its first N calls, then t2 (expiry).
+cat > "$T/tokstub" <<'STUB'
+n=$(( $(cat "$TOKSTUB_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$TOKSTUB_COUNT"
+if [ "$n" -le "$TOKSTUB_N" ]; then printf t1; else printf t2; fi
+STUB
+export TOKSTUB_COUNT=$T/tokstub.count NPM_TOKEN_LOG=$T/npm-token.log
+reset_stub() { echo 0 > "$TOKSTUB_COUNT"; : > "$NPM_TOKEN_LOG"; }
+export GH_ENV_LOG=$T/gh-env.log GIT_ENV_LOG=$T/git-env.log
+# calls: 1 first fetch, 2 queue lookup, then call 3 (deployed-sha.sh's gh) is after the expiry
+reset_stub; : > "$GH_ENV_LOG"; : > "$GIT_ENV_LOG"
+TOKSTUB_N=2 GITHUB_ACTIONS="" PTH_GH_TOKEN_CMD="bash $T/tokstub" run "refresh: run passes" 0 $SVC "$Q" "$QSHA"
+if [ "$(sed -n 1p "$GH_ENV_LOG")" = "GH_TOKEN=t1" ] && [ "$(tail -n 1 "$GH_ENV_LOG")" = "GH_TOKEN=t2" ]; then pass "refresh: gh before the expiry sees t1, gh after it sees t2"; else fail "refresh: gh before the expiry sees t1, gh after it sees t2" "$(cat "$GH_ENV_LOG")"; fi
+if [ "$(sed -n 1p "$NPM_TOKEN_LOG")" = "env:up GH_TOKEN=t2" ] && [ "$(tail -n 1 "$NPM_TOKEN_LOG")" = "test GH_TOKEN=t2" ]; then pass "refresh: env:up and tests get a fresh token"; else fail "refresh: env:up and tests get a fresh token" "$(cat "$NPM_TOKEN_LOG")"; fi
+if [[ $out == *t1* || $out == *t2* ]] || grep -qE 't1|t2' "$GITHUB_STEP_SUMMARY"; then fail "refresh: neither token printed" "$out"; else pass "refresh: neither token printed"; fi
+# the git helper calls the command on each get (never reads or stores a token)
+helper=$(grep -A1 -- "^GIT_CONFIG_KEY_1=credential.https://github.com.helper" "$GIT_ENV_LOG" | sed -n 's/^GIT_CONFIG_VALUE_1=//p' | head -n 1)
+nologs "refresh: git config holds no token" "$GIT_ENV_LOG" "t1"
+nologs "refresh: git config holds no token (t2)" "$GIT_ENV_LOG" "t2"
+echo 0 > "$TOKSTUB_COUNT"
+g1=$(TOKSTUB_N=1 PTH_GH_TOKEN_CMD="bash $T/tokstub" GH_TOKEN=stale bash -c "${helper#!} get" 2>&1)
+g2=$(TOKSTUB_N=1 PTH_GH_TOKEN_CMD="bash $T/tokstub" GH_TOKEN=stale bash -c "${helper#!} get" 2>&1)
+if [[ $g1 == *password=t1* && $g2 == *password=t2* && $g2 != *stale* ]]; then pass "refresh: git get calls the command each time (t1 then t2)"; else fail "refresh: git get calls the command each time (t1 then t2)" "g1=$g1 g2=$g2"; fi
+g3=$(PTH_GH_TOKEN_CMD="bash $T/tokstub" TOKSTUB_N=0 bash -c "${helper#!} store" 2>&1)
+if [ -z "$g3" ]; then pass "refresh: git store prints nothing and does not call the command"; else fail "refresh: git store prints nothing" "$g3"; fi
+# in Actions each distinct token is masked once, and only as a mask line
+reset_stub
+TOKSTUB_N=2 GITHUB_ACTIONS=true PTH_GH_TOKEN_CMD="bash $T/tokstub" run "refresh: in Actions run passes" 0 $SVC "$Q" "$QSHA"
+if printf '%s\n' "$out" | grep -qx '::add-mask::t1' && printf '%s\n' "$out" | grep -qx '::add-mask::t2' && [ -z "$(printf '%s\n' "$out" | grep 't[12]' | grep -v '^::add-mask::t[12]$')" ]; then pass "refresh: in Actions both tokens are masked and only ::add-mask:: lines carry a token"; else fail "refresh: in Actions both tokens are masked and only ::add-mask:: lines carry a token" "$out"; fi
+unset GH_ENV_LOG GIT_ENV_LOG NPM_TOKEN_LOG TOKSTUB_COUNT
+
 exit $status

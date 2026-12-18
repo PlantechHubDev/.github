@@ -9,6 +9,8 @@
 # PTH_MCP (each ending in |; one line) to
 # $NPM_ENV_LOG when that is set; `npm test` logs "TEST PORTAL_REF=<PTH_PORTAL_REF>| TEST PTH_MCP=<PTH_MCP>|" there too.
 echo "$PWD | $*" >> "${NPM_LOG:?}"
+# NPM_TOKEN_LOG (when set): "<npm subcommand> GH_TOKEN=<value or unset>" per env:up and test call.
+case "$1 ${2:-}" in "test "*|"run env:up") [ -z "${NPM_TOKEN_LOG:-}" ] || echo "$([ "$1" = test ] && echo test || echo env:up) GH_TOKEN=${GH_TOKEN-unset}" >> "$NPM_TOKEN_LOG" ;; esac
 echo "fake npm $*"
 case "$1 ${2:-}" in
   "test "*) [ -z "${NPM_ENV_LOG:-}" ] || echo "TEST PORTAL_REF=${PTH_PORTAL_REF:-}| TEST PTH_MCP=${PTH_MCP:-}|" >> "$NPM_ENV_LOG"

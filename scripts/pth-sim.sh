@@ -17,9 +17,10 @@
 #   PTH_DEMO_DIR              the demo checkout platform-tests builds the portal from
 #   PTH_DOCKER_HOST           the Docker daemon socket, as a DOCKER_HOST value
 # Optional:
-#   PTH_GH_TOKEN_CMD          a command printing a short-lived GitHub token on stdout (the EC2 sim
-#                             pool's broker). Used as GH_TOKEN for every gh call and as git's
-#                             credential for github.com (step 1a); a failing or empty command is exit 2
+#   PTH_GH_TOKEN_CMD          a command printing a GitHub token valid for at least 10 more minutes; it
+#                             caches and refetches itself, and is called on each use (K3; the EC2 sim
+#                             pool's broker). Run before every gh call, before env:up and the tests,
+#                             and by git's credential helper on each get (step 1a); a failing or empty command is exit 2
 #                             "token command failed". Unset: gh and git use the runner's own login.
 #
 # Portal mode (PTH_PORTAL_IMAGE=true, set by pth-sim.yml's portal-image input): <service> is the
@@ -190,22 +191,19 @@ fi
 err=$(mktemp); trap 'rm -f "$err"' EXIT
 
 # --- 1a. GitHub token (optional). PTH_GH_TOKEN_CMD, a runner variable, is a command that prints a
-# short-lived GitHub token on stdout (the EC2 sim pool's broker); it becomes GH_TOKEN, which gh
-# reads, for every gh call below (1b here, and deployed-sha.sh). Unset: gh runs as it does today,
-# on the runner's own login. The token is never printed: the command's stderr is dropped, nothing
-# here echoes it, and in Actions it is masked.
+# GitHub token valid for at least 10 more minutes and refetches by itself (contract K3). A run
+# outlives one token, so gh_token_fresh (gh-fresh.sh) runs it right before each gh call (1b here,
+# deployed-sha.sh) and before env:up and the tests, and git's credential helper runs it on each
+# `get`. Unset: gh and git use the runner's own login, as today. The token is never printed: the
+# command's stderr is dropped, nothing here echoes it, and in Actions it is masked.
+. "$HERE/gh-fresh.sh"
 if [ -n "${PTH_GH_TOKEN_CMD:-}" ]; then
-  if ! tok=$(bash -c "$PTH_GH_TOKEN_CMD" 2>/dev/null) || [ -z "$tok" ]; then
-    finish 2 "token command failed: PTH_GH_TOKEN_CMD exited non-zero or printed no token" "GitHub token unavailable"
-  fi
-  [ -z "${GITHUB_ACTIONS:-}" ] || printf '::add-mask::%s\n' "$tok"
-  export GH_TOKEN=$tok
-  unset tok
-  # Left exported for the whole run, the stack phase included: platform-tests needs GitHub read on
-  # its private repos during env:up.
+  gh_token_fresh || finish 2 "token command failed: PTH_GH_TOKEN_CMD exited non-zero or printed no token" "GitHub token unavailable"
+  # GH_TOKEN stays exported for the whole run, the stack phase included (platform-tests needs GitHub
+  # read on its private repos during env:up), and is refreshed just before env:up and the tests.
   # git uses the same token through a process-scoped credential helper (git's credential helper, not
-  # GH_TOKEN, authenticates the fetch and clones of private repos). The helper reads GH_TOKEN when git
-  # calls it, only for `get`; the token value is never in the config. Appends to any GIT_CONFIG_*
+  # GH_TOKEN, authenticates the fetch and clones of private repos). The helper runs
+  # PTH_GH_TOKEN_CMD when git calls it, only for `get`; the token value is never in the config. Appends to any GIT_CONFIG_*
   # already set. An empty-valued entry first clears helpers from system or global config, then ours.
   if [ -n "${GIT_CONFIG_COUNT+set}" ] && ! [[ ${GIT_CONFIG_COUNT} =~ ^[0-9]+$ ]]; then
     finish 2 "GIT_CONFIG_COUNT must be a non-negative whole number to add the git credential helper (got '${GIT_CONFIG_COUNT}')" "GitHub token unavailable"
@@ -213,7 +211,7 @@ if [ -n "${PTH_GH_TOKEN_CMD:-}" ]; then
   n=$((10#${GIT_CONFIG_COUNT:-0}))
   export "GIT_CONFIG_KEY_$n=credential.https://github.com.helper" "GIT_CONFIG_VALUE_$n="
   export "GIT_CONFIG_KEY_$((n + 1))=credential.https://github.com.helper"
-  export "GIT_CONFIG_VALUE_$((n + 1))=!f() { case \$1 in get) echo username=x-access-token; echo \"password=\$GH_TOKEN\";; esac; }; f"
+  export "GIT_CONFIG_VALUE_$((n + 1))=!f() { case \$1 in get) if [ -n \"\$PTH_GH_TOKEN_CMD\" ]; then p=\$(bash -c \"\$PTH_GH_TOKEN_CMD\" 2>/dev/null) || exit 1; else p=\$GH_TOKEN; fi; echo username=x-access-token; echo \"password=\$p\";; esac; }; f"
   export GIT_CONFIG_COUNT=$((n + 2))
   unset n
 fi
@@ -221,6 +219,7 @@ fi
 # --- 1b. the queue entry still exists. A job that waited for an offline or asleep runner must not start a
 # stale simulation: once the queue drops the entry (it failed, timed out or was removed), its
 # branch is deleted. Checked before SSO, the stack lock and npm.
+gh_token_fresh || finish 2 "token command failed: PTH_GH_TOKEN_CMD exited non-zero or printed no token" "GitHub token unavailable"
 if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$qbranch" >/dev/null 2>"$err"; then
   if grep -q 'HTTP 404' "$err"; then
     finish 5 "queue entry gone: $GITHUB_REPOSITORY has no branch $qbranch any more (the merge queue dropped this entry); not starting a stale simulation" "queue entry gone"
@@ -344,7 +343,8 @@ if [ "$portal" = 0 ]; then up_args=(--portal --prod-fleet --image "${short}=${ur
   if [ "$svc" = mcp-service ]; then up_args+=(--seed mcp-debts); export PTH_MCP=1; fi
 elif [ "$portal_build" = image ]; then up_args=(--portal-image "${uri}@${digest}" --prod-fleet)
 else up_args=(--portal --prod-fleet); export PTH_PORTAL_REF="origin/$qbranch"; fi
-pth_stack_phase env_up; up=1; npm run env:up -- "${up_args[@]}" && { pth_stack_phase tests; npm test -- --allow-non-master; }; rc=$?
+gh_token_fresh || { echo "pth-sim: token command failed before env:up" >&2; exit 2; }
+pth_stack_phase env_up; up=1; npm run env:up -- "${up_args[@]}" && { pth_stack_phase tests; gh_token_fresh || { echo "pth-sim: token command failed before the tests" >&2; exit 2; }; npm test -- --allow-non-master; }; rc=$?
 # The run limit covers setup, env:up and the tests, not the teardown that follows.
 : > "$state/tested"
 pth_stack_exit $rc

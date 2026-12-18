@@ -18,8 +18,8 @@
 #
 # Runner choice: the optional runs-on input (a JSON array of labels, default
 # '["self-hosted","pth-test"]') picks the runner. Runner variable PTH_GH_TOKEN_CMD (optional): a
-# command that prints a short-lived GitHub token on stdout (the EC2 sim pool's broker). When set,
-# scripts/pth-sim.sh uses it as GH_TOKEN for every gh call, masked in logs; if it fails the run
+# command that prints a GitHub token valid for at least 10 more minutes (it caches and refetches by
+# itself; the EC2 sim pool's broker). When set, scripts/pth-sim.sh calls it on each use (every gh call, env:up, the tests, git's credential helper), masked in logs; if it fails the run
 # exits 2 "token command failed". Unset (the pth-test runner): gh uses the runner's own login.
 #
 # Portal mode (portal-image: true): service-name is the portal's repo and ECR name (it need not end
