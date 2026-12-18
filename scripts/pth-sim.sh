@@ -48,6 +48,7 @@
 # only when phase 1 passed: PTH_MCP=1 (exported, so the cleanup env:down sees the overlay), env:up
 # again with --image mcp=<uri>@<digest> (the usual <short> name) and --seed mcp-debts, then
 # npm run test:mcp -- --allow-non-master (platform-tests lib/mcp-stack.ts, scripts/test-mcp.ts).
+# Each env:up reads the prod fleet itself, so a prod deploy between the phases is picked up by phase 2.
 # Every other service is unchanged.
 #
 # PTH_AWS_AUTH=env (.github#46, set by pth-sim.yml when the caller passes aws-role-arn): the AWS

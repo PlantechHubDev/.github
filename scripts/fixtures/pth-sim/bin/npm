@@ -10,7 +10,7 @@
 # $NPM_ENV_LOG when that is set; `npm test` logs "TEST PORTAL_REF=<PTH_PORTAL_REF>| TEST PTH_MCP=<PTH_MCP>|" there too.
 # With PTH_MCP=1, `npm run env:up ...` exits $FAKE_UP_MCP_EXIT (default $FAKE_UP_EXIT, then 0) instead, so a test can
 # fail only the MCP phase's env:up. `npm run test:mcp ...` logs "MCP PTH_MCP=<PTH_MCP>|" to $NPM_ENV_LOG and exits
-# $FAKE_MCP_EXIT (default 0).
+# $FAKE_MCP_EXIT (default 0), or with FAKE_MCP_SLEEP set becomes `sleep $FAKE_MCP_SLEEP`.
 echo "$PWD | $*" >> "${NPM_LOG:?}"
 echo "fake npm $*"
 case "$1 ${2:-}" in
@@ -21,7 +21,7 @@ case "$1 ${2:-}" in
                 if [ "${PTH_MCP:-}" = 1 ]; then exit "${FAKE_UP_MCP_EXIT:-${FAKE_UP_EXIT:-0}}"; fi
                 exit "${FAKE_UP_EXIT:-0}" ;;
   "run test:mcp") [ -z "${NPM_ENV_LOG:-}" ] || echo "MCP PTH_MCP=${PTH_MCP:-}|" >> "$NPM_ENV_LOG"
-                  exit "${FAKE_MCP_EXIT:-0}" ;;
+                  if [ -n "${FAKE_MCP_SLEEP:-}" ]; then exec sleep "$FAKE_MCP_SLEEP"; fi; exit "${FAKE_MCP_EXIT:-0}" ;;
   "run env:down") if [ -n "${FAKE_DOWN_SLEEP:-}" ]; then sleep "$FAKE_DOWN_SLEEP"; fi; echo "down-finished PTH_MCP=${PTH_MCP:-}|" >> "$NPM_LOG"; exit 0 ;;
 esac
 exit 0

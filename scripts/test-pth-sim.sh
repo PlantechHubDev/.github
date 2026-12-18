@@ -11,7 +11,7 @@ export PATH="$BIN:$PATH"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export AWS_LOG=$T/aws.log GH_LOG=$T/gh.log PT_LOG=$T/pt.log NPM_LOG=$T/npm.log STACK_LOG=$T/stack.log
 export PT_REF=$BIN/pt-ref PTH_STACK_LIB=$BIN/pth-stack GITHUB_STEP_SUMMARY=$T/summary.md
-unset FAKE_DOWN_SLEEP PTH_SIM_RUN_LIMIT_SECONDS FAKE_STACK_LEASE_AFTER_WAIT FAKE_STACK_WAIT FAKE_SSO FAKE_SSO_FROM FAKE_URI FAKE_TAGS FAKE_GH_EXIT FAKE_DEPLOYED_2 FAKE_TEST_EXIT FAKE_TEST_SLEEP FAKE_UP_EXIT FAKE_CI_EXIT FAKE_STACK_BUSY FAKE_STACK_REFUSE PT_EXIT PT_ERR
+unset FAKE_DOWN_SLEEP PTH_SIM_RUN_LIMIT_SECONDS FAKE_STACK_LEASE_AFTER_WAIT FAKE_STACK_WAIT FAKE_SSO FAKE_SSO_FROM FAKE_URI FAKE_TAGS FAKE_GH_EXIT FAKE_DEPLOYED_2 FAKE_TEST_EXIT FAKE_TEST_SLEEP FAKE_UP_EXIT FAKE_UP_MCP_EXIT FAKE_MCP_EXIT FAKE_MCP_SLEEP FAKE_CI_EXIT FAKE_STACK_BUSY FAKE_STACK_REFUSE PT_EXIT PT_ERR
 unset PTH_STACK PTH_STACK_LOCK DEV PTH_PORTAL_IMAGE PTH_PORTAL_BUILD PTH_ECS_SERVICE PTH_PORTAL_REF
 unset FAKE_NO_TASKS FAKE_DESIRED FAKE_DESCRIBE_FAIL FAKE_SERVICE_MISSING FAKE_MASTER FAKE_TAG_FAIL PTH_MCP FAKE_SERVICE
 
@@ -426,10 +426,30 @@ logs "mcpPhaseFails: summary says failed" "$GITHUB_STEP_SUMMARY" "fail"
 FAKE_UP_MCP_EXIT=7 mcp run "mcpUpFails: exits 1" 1 $MCP "$Q" "$QSHA"
 nologs "mcpUpFails: no test:mcp" "$NPM_LOG" "run test:mcp"
 logs "mcpUpFails: env:down ran" "$NPM_LOG" "run env:down"
+logs "mcpUpFails: env:down sees the MCP overlay" "$NPM_LOG" "down-finished PTH_MCP=1|"
+logs "mcpUpFails: stack released" "$STACK_LOG" "released 7"
+last "mcpUpFails: RESULT is the last line" "RESULT 7"
 # Phase 1's env:up fails: nothing else runs.
 FAKE_UP_EXIT=7 FAKE_UP_MCP_EXIT=0 mcp run "mcpUp1Fails: exits 1" 1 $MCP "$Q" "$QSHA"
 nologs "mcpUp1Fails: no tests" "$NPM_LOG" "| test"
 nologs "mcpUp1Fails: no MCP env:up" "$NPM_LOG" "--seed mcp-debts"
+logs "mcpUp1Fails: env:down ran" "$NPM_LOG" "run env:down"
+logs "mcpUp1Fails: stack released" "$STACK_LOG" "released 7"
+last "mcpUp1Fails: RESULT is the last line" "RESULT 7"
+# A job cancel during test:mcp: the lease trap's env:down sees the overlay and the lease is released.
+: > "$NPM_LOG"; : > "$STACK_LOG"; : > "$GITHUB_STEP_SUMMARY"
+FAKE_MCP_SLEEP=30 FAKE_SERVICE=$MCP GITHUB_REPOSITORY=PlantechHubDev/$MCP bash "$HERE/pth-sim.sh" $MCP "$Q" "$QSHA" > "$T/term.out" 2>&1 & spid=$!
+for _ in $(seq 100); do grep -qF '| run test:mcp' "$NPM_LOG" && break; sleep 0.1; done
+kill -TERM "$spid"; wait "$spid"; code=$?; out=$(cat "$T/term.out")
+if [ "$code" != 0 ]; then pass "mcpSIGTERM: exits non-zero"; else fail "mcpSIGTERM: exits non-zero" "exit 0; output: $out"; fi
+logs "mcpSIGTERM: env:down sees the MCP overlay" "$NPM_LOG" "down-finished PTH_MCP=1|"
+logs "mcpSIGTERM: stack released" "$STACK_LOG" "released"
+last "mcpSIGTERM: RESULT is the last line" "RESULT 143"
+# The run limit during test:mcp: exit 6, the same cleanup.
+PTH_SIM_RUN_LIMIT_SECONDS=2 FAKE_MCP_SLEEP=30 mcp run "mcpRunLimit: a run past the limit in test:mcp exits 6" 6 $MCP "$Q" "$QSHA"
+logs "mcpRunLimit: env:down sees the MCP overlay" "$NPM_LOG" "down-finished PTH_MCP=1|"
+logs "mcpRunLimit: stack released" "$STACK_LOG" "released"
+last "mcpRunLimit: RESULT 6 is the last line" "RESULT 6"
 
 # --- first release mode: desired 0, no RUNNING task, no :master in ECR
 first() { FAKE_NO_TASKS=1 FAKE_DESIRED=0 "$@"; }
