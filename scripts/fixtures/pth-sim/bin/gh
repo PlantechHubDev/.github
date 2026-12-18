@@ -5,6 +5,8 @@
 # `gh api repos/<org>/<repo>/commits/<ref> ...` prints $FAKE_COMMIT (the --jq .sha result)
 # and exits 0, unless FAKE_GH_EXIT is set: then it prints $FAKE_GH_ERR on stderr and exits with it.
 echo "$*" >> "${GH_LOG:-/dev/null}"
+# GH_ENV_LOG (when set): one line per call, "GH_TOKEN=<value or unset>", so tests can see what gh was given.
+[ -z "${GH_ENV_LOG:-}" ] || echo "GH_TOKEN=${GH_TOKEN-unset}" >> "$GH_ENV_LOG"
 if [ -n "${FAKE_GH_EXIT:-}" ]; then echo "${FAKE_GH_ERR:-gh: error}" >&2; exit "$FAKE_GH_EXIT"; fi
 case "$1 $2" in
   "api repos/"*/git/ref/heads/*)

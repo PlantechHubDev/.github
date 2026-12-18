@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Wrapper for test-pth-sim.sh: when GIT_ENV_LOG is set, logs the GIT_CONFIG_* environment git was
+# given (one "KEY=VALUE" line each, "GIT_CONFIG_COUNT=unset" when none), then runs the real git.
+if [ -n "${GIT_ENV_LOG:-}" ]; then
+  echo "GIT_CONFIG_COUNT=${GIT_CONFIG_COUNT-unset}" >> "$GIT_ENV_LOG"
+  for ((i = 0; i < ${GIT_CONFIG_COUNT:-0}; i++)); do
+    k=GIT_CONFIG_KEY_$i v=GIT_CONFIG_VALUE_$i
+    echo "$k=${!k-}" >> "$GIT_ENV_LOG"; echo "$v=${!v-}" >> "$GIT_ENV_LOG"
+  done
+fi
+self=$(cd "$(dirname "$0")" && pwd)
+PATH=${PATH//"$self:"/} exec git "$@"
