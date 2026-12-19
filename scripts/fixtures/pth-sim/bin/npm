@@ -3,17 +3,25 @@
 # `npm test ...` exits $FAKE_TEST_EXIT (default 0), or with FAKE_TEST_SLEEP set becomes
 # `sleep $FAKE_TEST_SLEEP` (a long test run to signal); `npm ci` exits $FAKE_CI_EXIT (default 0); `npm run env:up ...` exits $FAKE_UP_EXIT
 # (default 0); `npm run env:down` sleeps FAKE_DOWN_SLEEP seconds (default none) and then logs
-# "down-finished" to $NPM_LOG; everything else (ci) exits 0. Prints a line on stdout so a test can
+# "down-finished PTH_MCP=<PTH_MCP>|" to $NPM_LOG; everything else (ci) exits 0. Prints a line on stdout so a test can
 # see whether cleanup output lands after RESULT. `npm run env:up` also logs DOCKER_HOST and
 # PTH_DEMO_DIR, PTH_AWS_AUTH, AWS_PROFILE, whether AWS_ACCESS_KEY_ID is set, PTH_PORTAL_REF and
 # PTH_MCP (each ending in |; one line) to
 # $NPM_ENV_LOG when that is set; `npm test` logs "TEST PORTAL_REF=<PTH_PORTAL_REF>| TEST PTH_MCP=<PTH_MCP>|" there too.
+# With PTH_MCP=1, `npm run env:up ...` exits $FAKE_UP_MCP_EXIT (default $FAKE_UP_EXIT, then 0) instead, so a test can
+# fail only the MCP phase's env:up. `npm run test:mcp ...` logs "MCP PTH_MCP=<PTH_MCP>|" to $NPM_ENV_LOG and exits
+# $FAKE_MCP_EXIT (default 0), or with FAKE_MCP_SLEEP set becomes `sleep $FAKE_MCP_SLEEP`.
 echo "$PWD | $*" >> "${NPM_LOG:?}"
-# NPM_TOKEN_LOG (when set): "<npm subcommand> GH_TOKEN=<value or unset>" per env:up and test call.
-case "$1 ${2:-}" in "test "*|"run env:up") [ -z "${NPM_TOKEN_LOG:-}" ] || echo "$([ "$1" = test ] && echo test || echo env:up) GH_TOKEN=${GH_TOKEN-unset}" >> "$NPM_TOKEN_LOG" ;; esac
+# NPM_TOKEN_LOG (when set): "<npm subcommand> GH_TOKEN=<value or unset>" per env:up, test and test:mcp call.
+case "$1 ${2:-}" in
+  "test "*) tok_call="test" ;; "run env:up") tok_call="env:up" ;; "run test:mcp") tok_call="test:mcp" ;; *) tok_call="" ;;
+esac
+[ -z "$tok_call" ] || [ -z "${NPM_TOKEN_LOG:-}" ] || echo "$tok_call GH_TOKEN=${GH_TOKEN-unset}" >> "$NPM_TOKEN_LOG"
 echo "fake npm $*"
 case "$1 ${2:-}" in
   "test "*) [ -z "${NPM_ENV_LOG:-}" ] || echo "TEST PORTAL_REF=${PTH_PORTAL_REF:-}| TEST PTH_MCP=${PTH_MCP:-}|" >> "$NPM_ENV_LOG"
+           # FAKE_TEST_TOUCH=<file>: create the file once the tests have run.
+           [ -z "${FAKE_TEST_TOUCH:-}" ] || : > "$FAKE_TEST_TOUCH"
            # FAKE_NPM_GH=1: the tests call gh (resolved through PATH, so a pth-sim.sh wrapper is used).
            [ -z "${FAKE_NPM_GH:-}" ] || gh api repos/o/r/commits/abc >/dev/null
            # FAKE_NPM_LOCK9=<file>: a child that uses fd 9 for its own lock, then calls gh.
@@ -23,7 +31,10 @@ case "$1 ${2:-}" in
            if [ -n "${FAKE_TEST_SLEEP:-}" ]; then exec sleep "$FAKE_TEST_SLEEP"; fi; exit "${FAKE_TEST_EXIT:-0}" ;;
   "ci "*) exit "${FAKE_CI_EXIT:-0}" ;;
   "run env:up") [ -z "${NPM_ENV_LOG:-}" ] || echo "DOCKER_HOST=${DOCKER_HOST:-} PTH_DEMO_DIR=${PTH_DEMO_DIR:-} PTH_AWS_AUTH=${PTH_AWS_AUTH:-} AWS_PROFILE=${AWS_PROFILE:-} KEY=${AWS_ACCESS_KEY_ID:+set} PORTAL_REF=${PTH_PORTAL_REF:-}| PTH_MCP=${PTH_MCP:-}|" >> "$NPM_ENV_LOG"
+                if [ "${PTH_MCP:-}" = 1 ]; then exit "${FAKE_UP_MCP_EXIT:-${FAKE_UP_EXIT:-0}}"; fi
                 exit "${FAKE_UP_EXIT:-0}" ;;
-  "run env:down") if [ -n "${FAKE_DOWN_SLEEP:-}" ]; then sleep "$FAKE_DOWN_SLEEP"; fi; echo "down-finished" >> "$NPM_LOG"; exit 0 ;;
+  "run test:mcp") [ -z "${NPM_ENV_LOG:-}" ] || echo "MCP PTH_MCP=${PTH_MCP:-}|" >> "$NPM_ENV_LOG"
+                  if [ -n "${FAKE_MCP_SLEEP:-}" ]; then exec sleep "$FAKE_MCP_SLEEP"; fi; exit "${FAKE_MCP_EXIT:-0}" ;;
+  "run env:down") if [ -n "${FAKE_DOWN_SLEEP:-}" ]; then sleep "$FAKE_DOWN_SLEEP"; fi; echo "down-finished PTH_MCP=${PTH_MCP:-}|" >> "$NPM_LOG"; exit 0 ;;
 esac
 exit 0

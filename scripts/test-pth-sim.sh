@@ -11,7 +11,7 @@ export PATH="$BIN:$PATH"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export AWS_LOG=$T/aws.log GH_LOG=$T/gh.log PT_LOG=$T/pt.log NPM_LOG=$T/npm.log STACK_LOG=$T/stack.log
 export PT_REF=$BIN/pt-ref PTH_STACK_LIB=$BIN/pth-stack GITHUB_STEP_SUMMARY=$T/summary.md
-unset FAKE_DOWN_SLEEP PTH_SIM_RUN_LIMIT_SECONDS FAKE_STACK_LEASE_AFTER_WAIT FAKE_STACK_WAIT FAKE_SSO FAKE_SSO_FROM FAKE_URI FAKE_TAGS FAKE_GH_EXIT FAKE_DEPLOYED_2 FAKE_TEST_EXIT FAKE_TEST_SLEEP FAKE_UP_EXIT FAKE_CI_EXIT FAKE_STACK_BUSY FAKE_STACK_REFUSE PT_EXIT PT_ERR
+unset FAKE_DOWN_SLEEP PTH_SIM_RUN_LIMIT_SECONDS FAKE_STACK_LEASE_AFTER_WAIT FAKE_STACK_WAIT FAKE_SSO FAKE_SSO_FROM FAKE_URI FAKE_TAGS FAKE_GH_EXIT FAKE_DEPLOYED_2 FAKE_TEST_EXIT FAKE_TEST_SLEEP FAKE_UP_EXIT FAKE_UP_MCP_EXIT FAKE_MCP_EXIT FAKE_MCP_SLEEP FAKE_TEST_TOUCH FAKE_CI_EXIT FAKE_STACK_BUSY FAKE_STACK_REFUSE PT_EXIT PT_ERR
 unset PTH_STACK PTH_STACK_LOCK DEV PTH_PORTAL_IMAGE PTH_PORTAL_BUILD PTH_ECS_SERVICE PTH_PORTAL_REF
 unset FAKE_NO_TASKS FAKE_DESIRED FAKE_DESCRIBE_FAIL FAKE_SERVICE_MISSING FAKE_MASTER FAKE_TAG_FAIL PTH_MCP FAKE_SERVICE
 
@@ -380,16 +380,76 @@ for s in ai-scenario-builder-service calc-service client-service integration-ser
   logs "unchanged $s: pt-ref in release mode" "$PT_LOG" "$s --release $DEPLOYED..$QSHA"
 done
 
-# MCP mode: mcp-service with a RUNNING task (the normal path) gets the MCP seed and PTH_MCP=1.
+# MCP mode (.github#76): mcp-service runs two phases on one lease. Phase 1 is the general suite on the
+# default seed with no MCP overlay (env:up -- --portal --prod-fleet, then npm test, no PTH_MCP). Phase 2
+# runs only when phase 1 passed: PTH_MCP=1 env:up with the queue image and --seed mcp-debts, then
+# npm run test:mcp. RESULT 0 needs both.
 MCP=mcp-service
 mcp() { FAKE_SERVICE=$MCP GITHUB_REPOSITORY=PlantechHubDev/$MCP "$@"; }
+MCP_UP1="run env:up -- --portal --prod-fleet"
+MCP_UP2="run env:up -- --portal --prod-fleet --image mcp=registry.example/$MCP@$Q --seed mcp-debts"
+mcp_envlines() { printf '%s\n%s\n%s\n%s' \
+  "DOCKER_HOST=$PTH_DOCKER_HOST PTH_DEMO_DIR=$PTH_DEMO_DIR PTH_AWS_AUTH= AWS_PROFILE=$PTH_AWS_PROFILE KEY= PORTAL_REF=| PTH_MCP=|" \
+  "TEST PORTAL_REF=| TEST PTH_MCP=|" \
+  "DOCKER_HOST=$PTH_DOCKER_HOST PTH_DEMO_DIR=$PTH_DEMO_DIR PTH_AWS_AUTH= AWS_PROFILE=$PTH_AWS_PROFILE KEY= PORTAL_REF=| PTH_MCP=1|" \
+  "MCP PTH_MCP=1|"; }
+# npmseq: the env:up, test, test:mcp and env:down calls from NPM_LOG, in order, without the cwd.
+npmseq() { sed -nE 's/^.* \| (run env:up.*|test .*|run test:mcp.*|run env:down)$/\1/p' "$NPM_LOG"; }
 mcp run "mcpNormal: exits 0" 0 $MCP "$Q" "$QSHA"
-same "mcpNormal: env:up gets --seed mcp-debts" "$(upline)" "run env:up -- --portal --prod-fleet --image mcp=registry.example/$MCP@$Q --seed mcp-debts"
-logs "mcpNormal: env:up gets PTH_MCP=1" "$NPM_ENV_LOG" "PTH_MCP=1|"
-logs "mcpNormal: npm test gets PTH_MCP=1" "$NPM_ENV_LOG" "TEST PTH_MCP=1|"
+last "mcpNormal: RESULT 0 is the last line" "RESULT 0"
+same "mcpNormal: phase 1 default seed, phase 2 the MCP seed" "$(upline)" "$(printf '%s\n%s' "$MCP_UP1" "$MCP_UP2")"
+same "mcpNormal: general suite, then MCP stack and test:mcp, then env:down" "$(npmseq)" \
+  "$(printf '%s\n%s\n%s\n%s\n%s' "$MCP_UP1" "test -- --allow-non-master" "$MCP_UP2" "run test:mcp -- --allow-non-master" "run env:down")"
+same "mcpNormal: PTH_MCP only on phase 2" "$(cat "$NPM_ENV_LOG")" "$(mcp_envlines)"
+logs "mcpNormal: phases recorded" "$STACK_LOG" "phase tests_mcp"
+logs "mcpNormal: stack released with 0" "$STACK_LOG" "released 0"
+logs "mcpNormal: env:down sees the MCP overlay" "$NPM_LOG" "down-finished PTH_MCP=1|"
 logs "mcpNormal: pt-ref in release mode" "$PT_LOG" "$MCP --release $DEPLOYED..$QSHA"
 if [[ $out == *"FIRST RELEASE MODE"* ]]; then fail "mcpNormal: no FIRST RELEASE MODE" "$out"; else pass "mcpNormal: no FIRST RELEASE MODE"; fi
 nologs "mcpNormal: no describe-services read" "$AWS_LOG" "ecs describe-services"
+# Phase 1 fails: fail fast, no MCP phase, RESULT 1, the stack is still cleaned up.
+FAKE_TEST_EXIT=1 mcp run "mcpGeneralFails: exits 1" 1 $MCP "$Q" "$QSHA"
+last "mcpGeneralFails: RESULT 1 is the last line" "RESULT 1"
+nologs "mcpGeneralFails: no MCP env:up" "$NPM_LOG" "--seed mcp-debts"
+nologs "mcpGeneralFails: no test:mcp" "$NPM_LOG" "run test:mcp"
+logs "mcpGeneralFails: env:down ran" "$NPM_LOG" "run env:down"
+logs "mcpGeneralFails: env:down without the MCP overlay" "$NPM_LOG" "down-finished PTH_MCP=|"
+logs "mcpGeneralFails: stack released with 1" "$STACK_LOG" "released 1"
+# Phase 2 fails: the general suite passed, test:mcp failed: RESULT 1.
+FAKE_MCP_EXIT=1 mcp run "mcpPhaseFails: exits 1" 1 $MCP "$Q" "$QSHA"
+last "mcpPhaseFails: RESULT 1 is the last line" "RESULT 1"
+logs "mcpPhaseFails: general suite ran" "$NPM_LOG" "| test -- --allow-non-master"
+logs "mcpPhaseFails: env:down ran" "$NPM_LOG" "run env:down"
+logs "mcpPhaseFails: stack released with 1" "$STACK_LOG" "released 1"
+logs "mcpPhaseFails: summary says failed" "$GITHUB_STEP_SUMMARY" "fail"
+# Phase 2's env:up fails: no test:mcp, RESULT 1.
+FAKE_UP_MCP_EXIT=7 mcp run "mcpUpFails: exits 1" 1 $MCP "$Q" "$QSHA"
+nologs "mcpUpFails: no test:mcp" "$NPM_LOG" "run test:mcp"
+logs "mcpUpFails: env:down ran" "$NPM_LOG" "run env:down"
+logs "mcpUpFails: env:down sees the MCP overlay" "$NPM_LOG" "down-finished PTH_MCP=1|"
+logs "mcpUpFails: stack released" "$STACK_LOG" "released 7"
+last "mcpUpFails: RESULT is the last line" "RESULT 7"
+# Phase 1's env:up fails: nothing else runs.
+FAKE_UP_EXIT=7 FAKE_UP_MCP_EXIT=0 mcp run "mcpUp1Fails: exits 1" 1 $MCP "$Q" "$QSHA"
+nologs "mcpUp1Fails: no tests" "$NPM_LOG" "| test"
+nologs "mcpUp1Fails: no MCP env:up" "$NPM_LOG" "--seed mcp-debts"
+logs "mcpUp1Fails: env:down ran" "$NPM_LOG" "run env:down"
+logs "mcpUp1Fails: stack released" "$STACK_LOG" "released 7"
+last "mcpUp1Fails: RESULT is the last line" "RESULT 7"
+# A job cancel during test:mcp: the lease trap's env:down sees the overlay and the lease is released.
+: > "$NPM_LOG"; : > "$STACK_LOG"; : > "$GITHUB_STEP_SUMMARY"
+FAKE_MCP_SLEEP=30 FAKE_SERVICE=$MCP GITHUB_REPOSITORY=PlantechHubDev/$MCP bash "$HERE/pth-sim.sh" $MCP "$Q" "$QSHA" > "$T/term.out" 2>&1 & spid=$!
+for _ in $(seq 100); do grep -qF '| run test:mcp' "$NPM_LOG" && break; sleep 0.1; done
+kill -TERM "$spid"; wait "$spid"; code=$?; out=$(cat "$T/term.out")
+if [ "$code" != 0 ]; then pass "mcpSIGTERM: exits non-zero"; else fail "mcpSIGTERM: exits non-zero" "exit 0; output: $out"; fi
+logs "mcpSIGTERM: env:down sees the MCP overlay" "$NPM_LOG" "down-finished PTH_MCP=1|"
+logs "mcpSIGTERM: stack released" "$STACK_LOG" "released"
+last "mcpSIGTERM: RESULT is the last line" "RESULT 143"
+# The run limit during test:mcp: exit 6, the same cleanup.
+PTH_SIM_RUN_LIMIT_SECONDS=2 FAKE_MCP_SLEEP=30 mcp run "mcpRunLimit: a run past the limit in test:mcp exits 6" 6 $MCP "$Q" "$QSHA"
+logs "mcpRunLimit: env:down sees the MCP overlay" "$NPM_LOG" "down-finished PTH_MCP=1|"
+logs "mcpRunLimit: stack released" "$STACK_LOG" "released"
+last "mcpRunLimit: RESULT 6 is the last line" "RESULT 6"
 
 # --- first release mode: desired 0, no RUNNING task, no :master in ECR
 first() { FAKE_NO_TASKS=1 FAKE_DESIRED=0 "$@"; }
@@ -404,9 +464,10 @@ nologs "firstRelease: no describe-tasks" "$AWS_LOG" "ecs describe-tasks"
 same "firstRelease: pt-ref <svc> master, no --release" "$(cat "$PT_LOG")" "$MCP master"
 nologs "firstRelease: deployed-sha not called (no commit lookup)" "$GH_LOG" "/commits/"
 logs "firstRelease: queue digest still checked" "$AWS_LOG" "ecr describe-images --repository-name $MCP --image-ids imageDigest=$Q"
-same "firstRelease: env:up argv (MCP mode)" "$(upline)" "run env:up -- --portal --prod-fleet --image mcp=registry.example/$MCP@$Q --seed mcp-debts"
-logs "firstRelease: env:up gets PTH_MCP=1" "$NPM_ENV_LOG" "PTH_MCP=1|"
+same "firstRelease: env:up argv (MCP mode, two phases)" "$(upline)" "$(printf '%s\n%s' "$MCP_UP1" "$MCP_UP2")"
+same "firstRelease: PTH_MCP only on phase 2" "$(cat "$NPM_ENV_LOG")" "$(mcp_envlines)"
 logs "firstRelease: full test ran" "$NPM_LOG" "test -- --allow-non-master"
+logs "firstRelease: test:mcp ran" "$NPM_LOG" "run test:mcp -- --allow-non-master"
 logs "firstRelease: stack released with 0" "$STACK_LOG" "released 0"
 logs "firstRelease: summary names the platform-tests commit" "$GITHUB_STEP_SUMMARY" "$PTSHA"
 logs "firstRelease: summary says no deployed commit" "$GITHUB_STEP_SUMMARY" "none (first release)"
@@ -560,6 +621,29 @@ if [ -z "$g3" ]; then pass "refresh: git store prints nothing and does not call 
 reset_stub
 TOKSTUB_N=2 GITHUB_ACTIONS=true PTH_GH_TOKEN_CMD="bash $T/tokstub" run "refresh: in Actions run passes" 0 $SVC "$Q" "$QSHA"
 if printf '%s\n' "$out" | grep -qx '::add-mask::t1' && printf '%s\n' "$out" | grep -qx '::add-mask::t2' && ! { printf '%s\n' "$out" | grep 't[12]' | grep -qv '^::add-mask::t[12]$'; }; then pass "refresh: in Actions both tokens are masked and only ::add-mask:: lines carry a token"; else fail "refresh: in Actions both tokens are masked and only ::add-mask:: lines carry a token" "$out"; fi
+# MCP mode (.github#76 on #75): phase 2 can start long after phase 1's token, so it gets its own
+# fresh token before its env:up and again before test:mcp. tokseq prints tk<n>, a new token per call.
+cat > "$T/tokseq" <<'STUB'
+n=$(( $(cat "$TOKSTUB_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$TOKSTUB_COUNT"; printf 'tk%s' "$n"
+STUB
+reset_stub
+GITHUB_ACTIONS="" PTH_GH_TOKEN_CMD="bash $T/tokseq" mcp run "mcpToken: run passes" 0 $MCP "$Q" "$QSHA"
+last "mcpToken: RESULT 0 is the last line" "RESULT 0"
+tl=$(sed -E 's/=tk[0-9]+$//' "$NPM_TOKEN_LOG" | tr '\n' ' ')
+same "mcpToken: env:up, test, MCP env:up, test:mcp each log a token" "$tl" "env:up GH_TOKEN test GH_TOKEN env:up GH_TOKEN test:mcp GH_TOKEN "
+if [ "$(sed -E 's/^.*=//' "$NPM_TOKEN_LOG" | sort -u | wc -l | tr -d ' ')" = 4 ]; then pass "mcpToken: each of the four calls gets a fresh token"; else fail "mcpToken: each of the four calls gets a fresh token" "$(cat "$NPM_TOKEN_LOG")"; fi
+if [[ $out == *tk[0-9]* ]] || grep -qE 'tk[0-9]' "$GITHUB_STEP_SUMMARY"; then fail "mcpToken: no token printed" "$out"; else pass "mcpToken: no token printed"; fi
+# tokfail: works until npm test has run, then fails, so the first refresh in phase 2 fails.
+cat > "$T/tokfail" <<'STUB'
+[ ! -e "$TOKFAIL_MARK" ] || exit 1; printf t0k
+STUB
+export TOKFAIL_MARK=$T/tokfail.mark; rm -f "$TOKFAIL_MARK"; reset_stub
+FAKE_TEST_TOUCH=$TOKFAIL_MARK GITHUB_ACTIONS="" PTH_GH_TOKEN_CMD="bash $T/tokfail" mcp run "mcpToken: failing command before phase 2 fails the run (exit 1)" 1 $MCP "$Q" "$QSHA"
+if [[ $out == *"token command failed before the MCP env:up"* ]]; then pass "mcpToken: says the MCP env:up had no token"; else fail "mcpToken: says the MCP env:up had no token" "$out"; fi
+last "mcpToken: RESULT 2 is the last line" "RESULT 2"
+nologs "mcpToken: no MCP env:up after the token failure" "$NPM_ENV_LOG" "PTH_MCP=1|"
+logs "mcpToken: stack released with 2" "$STACK_LOG" "released 2"
+unset TOKFAIL_MARK
 unset GH_ENV_LOG GIT_ENV_LOG NPM_TOKEN_LOG TOKSTUB_COUNT
 
 # --- gh inside the stack phase (env:up, npm test) gets a fresh token too: a gh shim first on PATH

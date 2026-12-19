@@ -47,9 +47,15 @@
 # one of (a)-(c) false or unknown keeps the "no RUNNING task" resolver error (exit 2); an AWS read
 # error there is exit 4 for credentials, else 2.
 #
-# MCP mode: for the service named exactly mcp-service (normal and first release runs), env:up gets
-# --seed mcp-debts and env:up and npm test get PTH_MCP=1 (platform-tests lib/mcp-stack.ts); its
-# --image mcp=<uri>@<digest> comes from the usual <short> name. Every other service is unchanged.
+# MCP mode (.github#76): for the service named exactly mcp-service (normal and first release runs),
+# the run has two phases on the one lease, and RESULT 0 needs both. Phase 1: env:up -- --portal
+# --prod-fleet with no mcp image and no PTH_MCP, then npm test: the general suite on the default seed,
+# which the MCP seed would change (it adds a household and the mcp-* flags for advisor-a1). Phase 2,
+# only when phase 1 passed: PTH_MCP=1 (exported, so the cleanup env:down sees the overlay), env:up
+# again with --image mcp=<uri>@<digest> (the usual <short> name) and --seed mcp-debts, then
+# npm run test:mcp -- --allow-non-master (platform-tests lib/mcp-stack.ts, scripts/test-mcp.ts).
+# Each env:up reads the prod fleet itself, so a prod deploy between the phases is picked up by phase 2.
+# Every other service is unchanged.
 #
 # PTH_AWS_AUTH=env (.github#46, set by pth-sim.yml when the caller passes aws-role-arn): the AWS
 # credentials are the read-only pth-sim role's, exported by the workflow's OIDC step. They are
@@ -359,13 +365,22 @@ PT="${PTH_PT_DIR}/.worktrees/verify-${PTH_STACK:-1}"; export PTH_DEMO_DIR
 git -C "${PTH_PT_DIR}" fetch -q origin && { [ -e "$PT/.git" ] || git -C "${PTH_PT_DIR}" worktree add -q --detach "$PT" "$ptsha"; } &&
   git -C "$PT" checkout -q --detach "$ptsha" && cd "$PT" && npm ci --no-audit --no-fund || exit 1
 : > "$state/ran"
+mcp=0
 if [ "$portal" = 0 ]; then up_args=(--portal --prod-fleet --image "${short}=${uri}@${digest}")
-  # MCP mode (platform-tests lib/mcp-stack.ts): the mcp-service overlay needs PTH_MCP=1 and its seed.
-  if [ "$svc" = mcp-service ]; then up_args+=(--seed mcp-debts); export PTH_MCP=1; fi
+  # MCP mode (.github#76): phase 1 is the general suite on the default seed with no MCP overlay (an
+  # mcp image needs PTH_MCP=1, platform-tests lib/mcp-stack.ts); phase 2 is test:mcp on the MCP stack.
+  if [ "$svc" = mcp-service ]; then mcp=1; mcp_up_args=("${up_args[@]}" --seed mcp-debts); up_args=(--portal --prod-fleet); fi
 elif [ "$portal_build" = image ]; then up_args=(--portal-image "${uri}@${digest}" --prod-fleet)
 else up_args=(--portal --prod-fleet); export PTH_PORTAL_REF="origin/$qbranch"; fi
 gh_token_fresh || { echo "pth-sim: token command failed before env:up" >&2; exit 2; }
 pth_stack_phase env_up; up=1; npm run env:up -- "${up_args[@]}" && { pth_stack_phase tests; gh_token_fresh || { echo "pth-sim: token command failed before the tests" >&2; exit 2; }; npm test -- --allow-non-master; }; rc=$?
+# MCP phase 2 only after phase 1 passed. PTH_MCP is exported, not prefixed, so the lease trap's
+# env:down sees the overlay too. Each phase refreshes the token, because phase 1 can outlast it.
+if [ "$rc" = 0 ] && [ "$mcp" = 1 ]; then export PTH_MCP=1
+  gh_token_fresh || { echo "pth-sim: token command failed before the MCP env:up" >&2; exit 2; }
+  pth_stack_phase env_up_mcp
+  npm run env:up -- "${mcp_up_args[@]}" && { pth_stack_phase tests_mcp; gh_token_fresh || { echo "pth-sim: token command failed before the MCP tests" >&2; exit 2; }; npm run test:mcp -- --allow-non-master; }; rc=$?
+fi
 # The run limit covers setup, env:up and the tests, not the teardown that follows.
 : > "$state/tested"
 pth_stack_exit $rc
