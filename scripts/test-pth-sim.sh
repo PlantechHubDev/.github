@@ -451,6 +451,15 @@ logs "mcpRunLimit: env:down sees the MCP overlay" "$NPM_LOG" "down-finished PTH_
 logs "mcpRunLimit: stack released" "$STACK_LOG" "released"
 last "mcpRunLimit: RESULT 6 is the last line" "RESULT 6"
 
+# --- MCP-mode run limit (.github#78; stopgap until the EC2 pth-test pools, pth-context platform-ops 0163)
+mcp run "mcpLimit: mcp-service with no override exits 0" 0 $MCP "$Q" "$QSHA"
+has "mcpLimit: mcp-service gets a 190-minute run limit" "run limit 190 minutes from now"
+run "mcpLimit: another service exits 0" 0 $SVC "$Q" "$QSHA"
+has "mcpLimit: another service keeps the 150-minute run limit" "run limit 150 minutes from now"
+PTH_SIM_RUN_LIMIT_SECONDS=2 FAKE_TEST_SLEEP=30 mcp run "mcpLimit: an explicit limit still wins in MCP mode, exits 6" 6 $MCP "$Q" "$QSHA"
+has "mcpLimit: explicit limit is the one logged" "run limit 0 minutes from now"
+last "mcpLimit: explicit limit, RESULT 6 is the last line" "RESULT 6"
+
 # --- first release mode: desired 0, no RUNNING task, no :master in ECR
 first() { FAKE_NO_TASKS=1 FAKE_DESIRED=0 "$@"; }
 first mcp run "firstRelease: exits 0" 0 $MCP "$Q" "$QSHA"
