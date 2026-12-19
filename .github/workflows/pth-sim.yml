@@ -56,7 +56,11 @@
 # is only the backstop for the wait. 150 is an upper bound: the merge queue's check timeout
 # (180 minutes) covers the image job (up to 45), the wait and the run together, so after a long
 # wait the queue's limit usually ends the entry first (a 51-minute wait still leaves about 85
-# minutes, enough for the suite). The teardown (env:down) after the tests is not limited. A
+# minutes, enough for the suite). MCP mode (mcp-service) is the exception, a stopgap until the EC2
+# pth-test pools (.github#78): its two phases on one lease get 190 minutes and a 230-minute
+# backstop, inside its 360-minute queue check timeout. Its phase 2 env:up still needs the role
+# session below, so a long stack wait can still end it with exit 4 before phase 2 (mcp-service#14's
+# phase 2 began 103 minutes after job start). The teardown (env:down) after the tests is not limited. A
 # cancel or timeout says in the log whether the run was waiting for a stack or testing. With
 # aws-role-arn the role session lasts 2 hours (its maximum) from job start: a run that leases
 # after that ends with exit 4 at the credential re-check after the lease, and one that leases
@@ -140,7 +144,10 @@ jobs:
     if: github.event_name == 'merge_group'
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     # Backstop for the wait for a stack; the 150-minute run limit counts from the lease (see above).
-    timeout-minutes: 175
+    # STOPGAP (.github#78): mcp-service's two phases get a 190-minute run limit (pth-sim.sh), so its
+    # backstop is 230 (190 + a 28-minute stack wait seen on mcp-service#14 + teardown). Remove this
+    # and the pth-sim.sh block when the EC2 pth-test pools land (pth-context platform-ops 0163).
+    timeout-minutes: ${{ inputs.service-name == 'mcp-service' && 230 || 175 }}
     permissions:
       contents: read
       id-token: write
