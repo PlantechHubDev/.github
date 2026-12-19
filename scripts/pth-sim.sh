@@ -88,7 +88,8 @@
 #      re-checks the SSO session (it may expire during a long wait) and ends the run with exit 4;
 #      the block runs in the background so INT/TERM/HUP (job cancel or timeout) are forwarded
 #      to it and the library's traps release the lease.
-#      Run limit (.github#62): the run gets PTH_SIM_RUN_LIMIT_SECONDS (default 9000, 150 minutes)
+#      Run limit (.github#62): the run gets PTH_SIM_RUN_LIMIT_SECONDS (default 9000, 150 minutes;
+#      11400, 190 minutes, for mcp-service as a stopgap, .github#78)
 #      counted from the stack lease, not from job start, so a wait for a busy pool does not eat
 #      the test budget. A watchdog stops the run when the limit passes (exit 6). The job's own
 #      timeout-minutes in pth-sim.yml is only a backstop for the wait. A cancel or timeout says
