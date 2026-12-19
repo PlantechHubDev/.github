@@ -88,7 +88,8 @@
 #      re-checks the SSO session (it may expire during a long wait) and ends the run with exit 4;
 #      the block runs in the background so INT/TERM/HUP (job cancel or timeout) are forwarded
 #      to it and the library's traps release the lease.
-#      Run limit (.github#62): the run gets PTH_SIM_RUN_LIMIT_SECONDS (default 9000, 150 minutes)
+#      Run limit (.github#62): the run gets PTH_SIM_RUN_LIMIT_SECONDS (default 9000, 150 minutes;
+#      11400, 190 minutes, for mcp-service as a stopgap, .github#78)
 #      counted from the stack lease, not from job start, so a wait for a busy pool does not eat
 #      the test budget. A watchdog stops the run when the limit passes (exit 6). The job's own
 #      timeout-minutes in pth-sim.yml is only a backstop for the wait. A cancel or timeout says
@@ -152,7 +153,14 @@ else
 fi
 [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || usage "digest must be sha256:<64 hex> (got '$digest'): the queue image job gave no digest"
 [[ $queue =~ ^[0-9a-f]{40}$ ]] || usage "queue sha must be 40 hex (got '$queue')"
-limit=${PTH_SIM_RUN_LIMIT_SECONDS:-9000}
+limit_default=9000
+# STOPGAP (.github#78): MCP mode runs two phases on one lease, which a 150-minute limit does not fit
+# (mcp-service#14's queue run: phase 1 74 min, phase 2 about 70; cancelled at test 189 of 205).
+# 190 minutes is that measured run plus about 30%. mcp-service only; remove this block, and the
+# matching timeout-minutes in pth-sim.yml, when the EC2 pth-test pools land (pth-context
+# workstreams/platform-ops/decisions/0163). An explicit PTH_SIM_RUN_LIMIT_SECONDS still wins.
+[ "$svc" = mcp-service ] && limit_default=11400
+limit=${PTH_SIM_RUN_LIMIT_SECONDS:-$limit_default}
 [[ $limit =~ ^[1-9][0-9]*$ ]] || usage "PTH_SIM_RUN_LIMIT_SECONDS must be a positive whole number of seconds (got '$limit')"
 case "${PTH_AWS_AUTH:-}" in
   "") ;;

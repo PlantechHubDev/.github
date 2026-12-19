@@ -283,8 +283,10 @@ if m:
     cond = m.group(1)
 if cond != "github.event_name == 'merge_group'":
     fail("the pth-sim job needs the job-level if: github.event_name == 'merge_group' (got '%s')" % keys.get("if", ""))
-if keys.get("timeout-minutes") != "175":
-    fail("the pth-sim job needs timeout-minutes: 175 (got '%s')" % keys.get("timeout-minutes", ""))
+# 175, or the MCP-mode stopgap exactly (.github#78; removed with the EC2 pth-test pools, platform-ops 0163).
+MCP_TIMEOUT = "${{ inputs.service-name == 'mcp-service' && 230 || 175 }}"
+if keys.get("timeout-minutes") not in ("175", MCP_TIMEOUT):
+    fail("the pth-sim job needs timeout-minutes: 175 or %s (got '%s')" % (MCP_TIMEOUT, keys.get("timeout-minutes", "")))
 if "actions/checkout" in text:
     fail("the first pth-sim step must check checks-ref before any checkout")
 if not re.search(r"^\s+CHECKS_REF:\s*\$\{\{\s*inputs\.checks-ref\s*\}\}\s*$", text, re.M):
@@ -313,6 +315,8 @@ expect_pthsim "pth-sim fixture ok" 0 "$FIX/pthsim-good.yml"
 expect_pthsim "pth-sim fixture: no job if" 1 "$FIX/pthsim-bad-no-if.yml" "github.event_name == 'merge_group'"
 expect_pthsim "pth-sim fixture: checkout before the tag check" 1 "$FIX/pthsim-bad-checkout-first.yml" "before any checkout"
 expect_pthsim "pth-sim fixture: timeout not 175" 1 "$FIX/pthsim-bad-timeout.yml" "timeout-minutes: 175"
+expect_pthsim "pth-sim fixture: the exact MCP-mode backstop passes" 0 "$FIX/pthsim-good-mcp-timeout.yml"
+expect_pthsim "pth-sim fixture: any other MCP-mode backstop fails" 1 "$FIX/pthsim-bad-mcp-timeout.yml" "timeout-minutes: 175 or"
 expect_pthsim "repo pth-sim.yml: queue-only, tag-checked" 0 "$ROOT/.github/workflows/pth-sim.yml"
 tagcheck "pth-sim tag check: v2.4.0 passes" 0 v2.4.0
 tagcheck "pth-sim tag check: v10.0.12 passes" 0 v10.0.12
