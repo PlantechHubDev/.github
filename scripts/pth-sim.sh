@@ -400,15 +400,23 @@ pt_prepare() {
   { [ -e "$PT/.git" ] || git -C "${PTH_PT_DIR}" worktree add -q --detach "$PT" "$ptsha"; } || return 1
   git -C "$PT" merge --abort >/dev/null 2>&1
   git -C "$PT" checkout -q --force --detach "$ptsha" || return 1
+  # pt-ref prints "<sha> master" or "<sha> platform-tests#<pr> via <repo>#<issue>" (engineering-handbook
+  # tools/pt-ref); only the second is a paired change. If pt-ref ever names a paired change another way,
+  # this match must change with it, or the stale-branch failures come back.
   case ${ptref#* } in
     platform-tests#*)
       local m; m=$(git -C "$PT" rev-parse origin/master) || return 1
       if ! git -C "$PT" merge-base --is-ancestor "$m" HEAD; then
         if ! git -C "$PT" -c user.name=pth-sim -c user.email=pth-sim@example.invalid -c commit.gpgsign=false \
             merge -q --no-ff --no-edit -m "pth-sim: ${ptref#* } merged onto master" "$m" >/dev/null 2>&1; then
-          git -C "$PT" merge --abort >/dev/null 2>&1
-          echo "paired ${ptref#* } conflicts with master: update the branch (merge platform-tests master into it)" > "$state/conflict"
-          return 3
+          # Only real conflicts (a merge in progress) are the branch's; any other merge failure is setup.
+          if [ -e "$(git -C "$PT" rev-parse --git-dir)/MERGE_HEAD" ] || [ -n "$(git -C "$PT" ls-files -u)" ]; then
+            git -C "$PT" merge --abort >/dev/null 2>&1
+            echo "paired ${ptref#* } conflicts with master: update the branch (merge platform-tests master into it)" > "$state/conflict"
+            return 3
+          fi
+          echo "pth-sim: merging platform-tests master into paired ${ptref#* } failed (not a conflict)" >&2
+          return 1
         fi
         echo "$m" > "$state/ptmerged"
       fi ;;
@@ -479,6 +487,9 @@ trap 'echo "pth-sim: cancelled (job cancel or timeout) while $(where)" >&2; stop
 wait "$pid"; rc=$?
 trap - INT TERM HUP
 stop_watchdog
+# Read before any path below removes $state, so every summary names the commit that ran.
+if [ -s "$state/ptrun" ]; then ptrun=$(cat "$state/ptrun"); fi
+if [ -s "$state/ptmerged" ]; then ptmerged=$(cat "$state/ptmerged"); fi
 if [ -e "$state/limit" ]; then
   rm -rf "$state"
   finish 6 "run limit reached ($((limit / 60)) minutes after the stack lease); the lease was released" "fail: run limit reached ($((limit / 60)) minutes after the lease)"
@@ -487,8 +498,6 @@ if [ -e "$state/sso" ]; then
   rm -rf "$state"
   finish 4 "$(creds_msg) (it expired while the run waited for a stack)" "$creds_label"
 fi
-[ -s "$state/ptrun" ] && ptrun=$(cat "$state/ptrun")
-[ -s "$state/ptmerged" ] && ptmerged=$(cat "$state/ptmerged")
 if [ -e "$state/conflict" ]; then
   msg=$(cat "$state/conflict"); rm -rf "$state"
   finish 3 "$msg" "paired platform-tests change conflicts with master"

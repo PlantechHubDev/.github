@@ -808,4 +808,14 @@ same "staleMergeInWorktree: setup leaves a merge in progress" "$(test -e "$(git 
 PT_OUT="$P_BEHIND platform-tests#9 via example-service#1" run "staleMergeInWorktree: the next run exits 0" 0 $SVC "$Q" "$QSHA"
 same "staleMergeInWorktree: HEAD is the fresh merge" "$(git -C "$VT" rev-list --parents -n1 HEAD | cut -d' ' -f2-)" "$P_BEHIND $MASTER2"
 
+# Review round 1: a merge that fails for a reason other than a conflict is a setup error (2), not
+# the author's branch (3); and a run that hits the limit still names the merged commit in the summary.
+G init -q -b orphan "$T/pt-unrelated"; G -C "$T/pt-unrelated" commit -q --allow-empty -m unrelated
+G -C "$T/pt-origin" fetch -q "$T/pt-unrelated" orphan:unrelated
+P_UNRELATED=$(git -C "$T/pt-origin" rev-parse unrelated)
+PT_OUT="$P_UNRELATED platform-tests#9 via example-service#1" run "pairedUnrelatedHistory: a non-conflict merge failure exits 2" 2 $SVC "$Q" "$QSHA"
+if [[ $out == *"conflicts with master"* ]]; then fail "pairedUnrelatedHistory: not blamed on the branch" "says conflict: $out"; else pass "pairedUnrelatedHistory: not blamed on the branch"; fi
+PT_OUT="$P_BEHIND platform-tests#9 via example-service#1" PTH_SIM_RUN_LIMIT_SECONDS=2 FAKE_TEST_SLEEP=30 run "pairedRunLimit: exits 6" 6 $SVC "$Q" "$QSHA"
+logs "pairedRunLimit: the summary still says it merged onto master" "$GITHUB_STEP_SUMMARY" "merged onto master $MASTER2"
+
 exit $status
