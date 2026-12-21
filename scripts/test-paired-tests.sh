@@ -186,6 +186,14 @@ logs "rerun: POST after the retry" "$GH_LOG" "-X POST repos/$RR/actions/jobs/84/
 PAIRED_TESTS_POLL_INTERVAL=0 run "rerun: list error twice exits 1" 1 bash "$RERUN" $RR 31
 has "rerun: says cannot list" "cannot list ci.yml runs"
 has "rerun: list error keeps the API text" "HTTP 502"
+run "rerun: non-403 'already running' text exits 1" 1 bash "$RERUN" $RR 34
+has "rerun: non-403 keeps the API text" "HTTP 409"
+PAIRED_TESTS_POLL_INTERVAL=0 run "rerun: already running twice exits 0" 0 bash "$RERUN" $RR 35
+has "rerun: second refusal is a warning" "::warning::"
+is "rerun: two POSTs, no third" "$(grep -c -- '-X POST' "$GH_LOG")" 2
+run "rerun: commented-out paired-tests call is skipped" 0 bash "$RERUN" $RR 36
+has "rerun: commented-out call, no check notice" "has no paired-tests check"
+nologs "rerun: commented-out call, no POST" "$GH_LOG" POST
 # Listing the run's jobs fails (no jobs-515.json: HTTP 404): fail, never POST.
 run "rerun: jobs list error exits 1" 1 bash "$RERUN" $RR 33
 has "rerun: says cannot list the jobs" "cannot list the jobs of ci.yml run 515"

@@ -16,8 +16,8 @@
 # When the POST is refused with HTTP 403 "already running" (another attempt of the run started:
 # .github#86), wait for that run again with the same timeout. If its paired-tests job started
 # after this script did, the running attempt already re-checked: exit 0 with a notice.
-# Otherwise re-run it once. A timeout there is a warning, not a failure: the running run owns
-# the result.
+# Otherwise re-run it once. A timeout there, or a second "already running" refusal, is a
+# warning, not a failure: the running run owns the result.
 #
 # Exit: 0 re-run requested or not needed (no paired-tests check, no ci.yml run for the head
 #       yet, or the job already re-ran); 1 a ci.yml that calls paired-tests.yml but whose run
@@ -90,6 +90,8 @@ paired_job() {
 
 # rerun <job id>: POST the re-run; prints gh's error text and returns 1 when refused.
 rerun() { { gh api -X POST "repos/$repo/actions/jobs/$1/rerun" >/dev/null; } 2>&1; }
+# busy <gh error text>: true when GitHub refused the re-run because the run is running again.
+busy() { [[ $1 == *"already running"* && $1 == *"HTTP 403"* ]]; }
 
 wait_run || die "timed out after ${timeout}s waiting for ci.yml run $run_id ($run_status) of $repo#$pr to complete"
 job=$(paired_job) || die "cannot list the jobs of ci.yml run $run_id"
@@ -98,7 +100,7 @@ read -r job_id _ _ <<<"$job"
   || die "ci.yml run $run_id of $repo#$pr has no paired-tests job; its ci.yml must call paired-tests.yml as a job named paired-tests"
 
 if ! err=$(rerun "$job_id"); then
-  [[ $err == *"already running"* ]] || die "cannot re-run job $job_id of ci.yml run $run_id: $err"
+  busy "$err" || die "cannot re-run job $job_id of ci.yml run $run_id: $err"
   echo "ci.yml run $run_id is already running again ($err); waiting for it"
   if ! wait_run; then
     echo "::warning::rerun-paired-tests: ci.yml run $run_id of $repo#$pr was still $run_status after ${timeout}s; it owns the paired-tests result, so nothing was re-run"
@@ -112,6 +114,10 @@ if ! err=$(rerun "$job_id"); then
     echo "::notice::rerun-paired-tests: paired-tests already re-ran in attempt $job_attempt of ci.yml run $run_id for $repo#$pr"
     exit 0
   fi
-  err=$(rerun "$job_id") || die "cannot re-run job $job_id of ci.yml run $run_id: $err"
+  if ! err=$(rerun "$job_id"); then
+    busy "$err" || die "cannot re-run job $job_id of ci.yml run $run_id: $err"
+    echo "::warning::rerun-paired-tests: ci.yml run $run_id of $repo#$pr started again while this job waited ($err); it owns the paired-tests result, so nothing was re-run"
+    exit 0
+  fi
 fi
 echo "::notice::rerun-paired-tests: re-running job $job_id (paired-tests) of ci.yml run $run_id for $repo#$pr"
