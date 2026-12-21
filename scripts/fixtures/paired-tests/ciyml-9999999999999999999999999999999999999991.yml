@@ -1,0 +1,7 @@
+name: ci
+jobs:
+  build:
+    runs-on: ubuntu-latest
+  # paired-tests.yml is not called here (this repo has no paired-tests check)
+  ci-ok:
+    needs: [build]

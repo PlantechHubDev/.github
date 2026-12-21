@@ -16,6 +16,7 @@
 #       uses: PlantechHubDev/.github/.github/workflows/paired-tests-rerun.yml@vX.Y.Z
 #       permissions:
 #         actions: write        # re-run the job
+#         contents: read        # read ci.yml at the PR's head
 #         pull-requests: read   # read the PR's head sha
 #       with:
 #         checks-ref: vX.Y.Z
@@ -44,16 +45,20 @@
 #   app-id      the CI GitHub App's ID (pass vars.PTH_CI_APP_ID); default ''.
 # Secrets:
 #   PTH_CI_APP_KEY  the App's private key (optional). With app-id and the key, the job mints
-#                   an App token for repo (actions: write, pull requests: read). Without both,
-#                   it uses the job's GITHUB_TOKEN, so the caller grants actions: write and
-#                   pull-requests: read, and repo must be the caller's own repo.
+#                   an App token for repo (actions: write, contents: read, pull requests:
+#                   read). Without both, it uses the job's GITHUB_TOKEN, so the caller grants
+#                   actions: write, contents: read and pull-requests: read, and repo must be
+#                   the caller's own repo.
 #
 # The job has no permissions block of its own: it gets the caller's job permissions, so a
 # caller using the App grants nothing extra to its GITHUB_TOKEN.
 #
-# Job rerun: scripts/rerun-paired-tests.sh finds the newest ci.yml pull_request run for the
-# PR's head, waits up to 60 minutes for it to complete, and re-runs its paired-tests job.
-# No run yet passes (the next push runs the check); a run with no paired-tests job fails.
+# Job rerun: scripts/rerun-paired-tests.sh reads ci.yml at the PR's head and passes with a
+# notice when it does not call paired-tests.yml (a repo without the check). Otherwise it finds
+# the newest ci.yml pull_request run for the head, waits up to 60 minutes for it to complete,
+# and re-runs its paired-tests job. No run yet passes (the next push runs the check); a run
+# with no paired-tests job fails. A re-run refused because the run is already running again
+# waits for it and passes, re-running the job once only if that attempt did not.
 
 name: paired-tests-rerun
 
@@ -118,6 +123,7 @@ jobs:
           owner: ${{ steps.target.outputs.owner }}
           repositories: ${{ steps.target.outputs.name }}
           permission-actions: write
+          permission-contents: read
           permission-pull-requests: read
 
       - name: Re-run the paired-tests job
