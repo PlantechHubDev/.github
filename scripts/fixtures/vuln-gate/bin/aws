@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Fake aws for test-vuln-gate.sh. Logs argv (one line) to $AWS_LOG. Serves files from $FAKE_ECR_DIR:
+#   ecr batch-get-image                     $FAKE_ECR_DIR/manifest.json; AccessDeniedException when
+#                                           FAKE_BGI_DENIED=1
+#   ecr describe-image-scan-findings        --image-id imageDigest=sha256:<hex> [--next-token T]:
+#       $FAKE_ECR_DIR/findings/<hex>.json, or <hex>.<T>.json for a later page. A missing file is
+#       ScanNotFoundException. While $FAKE_ECR_DIR/pending/<hex> holds a number above 0, the call
+#       returns status IN_PROGRESS with no findings and decrements it. FAKE_SCAN_ERR=<Exception>
+#       makes every call fail with that exception.
+echo "$*" >> "${AWS_LOG:-/dev/null}"
+arg() {
+  local want=$1 prev='' a; shift
+  for a in "$@"; do
+    if [ "$prev" = "$want" ]; then echo "$a"; return; fi
+    prev=$a
+  done
+}
+deny() { echo "An error occurred ($1) when calling the $2 operation: $3" >&2; exit 254; }
+case "${1-} ${2-}" in
+  "ecr batch-get-image")
+    [ -z "${FAKE_BGI_DENIED:-}" ] || deny AccessDeniedException BatchGetImage denied
+    cat "${FAKE_ECR_DIR:?}/manifest.json" ;;
+  "ecr describe-image-scan-findings")
+    [ -z "${FAKE_SCAN_ERR:-}" ] || deny "$FAKE_SCAN_ERR" DescribeImageScanFindings refused
+    id=$(arg --image-id "$@"); hex=${id#imageDigest=sha256:}
+    tok=$(arg --next-token "$@")
+    p=${FAKE_ECR_DIR:?}/pending/$hex
+    if [ -f "$p" ] && [ "$(cat "$p")" -gt 0 ]; then
+      echo $(( $(cat "$p") - 1 )) > "$p"
+      jq -n '{imageScanStatus: {status: "IN_PROGRESS", description: "scanning"}, imageScanFindings: {enhancedFindings: []}}'
+      exit 0
+    fi
+    f=$FAKE_ECR_DIR/findings/$hex${tok:+.$tok}.json
+    [ -f "$f" ] || deny ScanNotFoundException DescribeImageScanFindings "Image scan does not exist for the image"
+    cat "$f" ;;
+  *) echo "fake aws: unexpected call: $*" >&2; exit 99 ;;
+esac

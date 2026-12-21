@@ -21,6 +21,14 @@
 #                (exp:YYYY-MM-DD, or expired_at) at most 90 days out; scripts/vuln-gate.sh
 #                trivyignore-lint fails an entry with none or a later one. Once an entry expires,
 #                Trivy reports the finding again and the job fails. A repo with nothing to scan passes.
+#                Then, on pull_request and merge_group, the Dependabot step (scripts/vuln-gate.sh
+#                dependabot): an open HIGH/CRITICAL Dependabot alert fails the job unless the PR or
+#                queue range changes its manifest (the fix in flight); an API error, including the
+#                403 of a repo with Dependabot alerts off, fails closed. On push it is a passing no-op.
+#                Needs `vulnerability-alerts: read`, so the caller's checks job MUST grant it too:
+#                  permissions:
+#                    contents: read
+#                    vulnerability-alerts: read
 #
 # No job has a job-level if: skips are steps, so a required check never
 # reports "skipped".
@@ -93,10 +101,12 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      vulnerability-alerts: read   # list Dependabot alerts
     steps:
-      - name: Check out the repository
+      - name: Check out the repository (full history, for the Dependabot range)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Check out the shared scripts at checks-ref
@@ -117,6 +127,34 @@ jobs:
         env:
           TRIVY_IMAGE: ${{ inputs.trivy-image }}
         run: bash .pth-checks/scripts/dependency-scan.sh "$GITHUB_WORKSPACE"
+
+      - name: Work out the commit range
+        id: range
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          SHA: ${{ github.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MG_BASE: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: bash .pth-checks/scripts/event-range.sh
+
+      # A step, not a job-level if, so the required check never reports skipped.
+      - name: Dependabot alerts
+        env:
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          RANGE: ${{ steps.range.outputs.range }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$EVENT" in
+            pull_request|merge_group)
+              bash .pth-checks/scripts/vuln-gate.sh dependabot "$REPO" "$RANGE" ;;
+            *) echo "$EVENT: Dependabot alerts are gated on pull_request and merge_group only; nothing to do." ;;
+          esac
 
   commit-lint:
     runs-on: ubuntu-latest

@@ -7,8 +7,25 @@
 #       finding again and the scan fails. Reads .trivyignore (`<ID> exp:YYYY-MM-DD [# comment]`) or
 #       .trivyignore.yaml (`expired_at:` per entry).
 #   vuln-gate.sh unexpired_ids <file> <today>
-#       Prints the IDs whose expiry is on or after <today>, one per line (reused by later subcommands).
-# Exit: 0 ok, 1 lint failure, 64 usage.
+#       Prints the IDs whose expiry is on or after <today>, one per line (reused by inspector below).
+#   vuln-gate.sh inspector <repository> <sha7> [--ignorefile F] [--wait-seconds 900] [--poll-seconds 30]
+#       The merge queue's Inspector gate on ECR image <repository>:sha-<sha7>. Reads the manifest
+#       (aws ecr batch-get-image); for an image index, every linux/* child (attestation manifests
+#       skipped), for a single-platform manifest the image itself. Polls each child's
+#       describe-image-scan-findings (all nextToken pages) until its status is ACTIVE or COMPLETE;
+#       IN_PROGRESS, PENDING or not scanned yet (ScanNotFoundException) are waited on until
+#       --wait-seconds have passed (one deadline for all children). Findings with severity HIGH or
+#       CRITICAL and status ACTIVE count, less those whose vulnerability ID an unexpired entry of the
+#       ignore list names: --ignorefile, else the working directory's .trivyignore.yaml and
+#       .trivyignore (the same exception list Trivy reads). One ::error:: per finding left.
+#       Exit 0 pass, 1 findings, 2 not scanned, timed out, unsupported, or an AWS or file error.
+#   vuln-gate.sh dependabot <owner/repo> <range>
+#       Open HIGH/CRITICAL Dependabot alerts of <owner/repo> (gh api --paginate). An alert whose
+#       dependency.manifest_path `git diff --name-only <range>` lists is skipped (its fix is in the
+#       change); any other fails, one ::error:: each. Exit 0 pass, 1 alerts, 2 a gh or git error
+#       (including the 403 of a repo with Dependabot alerts off: fail closed).
+# Both write a result table to $GITHUB_STEP_SUMMARY when it is set.
+# Exit: 0 ok, 1 lint failure or findings, 2 gate could not decide, 64 usage.
 set -uo pipefail
 
 MAX_DAYS=90
@@ -90,7 +107,176 @@ unexpired_ids() { entries "$1" ids "$2"; }
 
 today_utc() { date -u +%Y-%m-%d; }
 
+WORK=""   # a temp dir, removed when the script exits (set in main)
+
+summary() { if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '%s\n' "$@" >> "$GITHUB_STEP_SUMMARY"; fi; }
+is_uint() { [[ ${1:-} =~ ^[0-9]+$ ]]; }
+
+# scan_page <repository> <digest> <token>: one describe-image-scan-findings page as JSON on stdout.
+# Exit 0 ok, 3 not scanned yet (ScanNotFoundException), 2 any other error (printed).
+scan_page() {
+  local out err rc
+  err=$(mktemp)
+  out=$(aws ecr describe-image-scan-findings --repository-name "$1" --image-id "imageDigest=$2" \
+    --no-paginate --max-results 1000 ${3:+--next-token "$3"} --output json 2>"$err"); rc=$?
+  if [ "$rc" != 0 ]; then
+    if grep -q ScanNotFoundException "$err"; then rm -f "$err"; return 3; fi
+    echo "::error::describe-image-scan-findings $1@$2 failed: $(tr '\n' ' ' <"$err")"; rm -f "$err"; return 2
+  fi
+  rm -f "$err"
+  jq -e 'type == "object"' >/dev/null 2>&1 <<<"$out" || { echo "::error::describe-image-scan-findings $1@$2: not JSON"; return 2; }
+  printf '%s\n' "$out"
+}
+
+inspector() {
+  local repo=${1:-} sha7=${2:-} ignorefile='' wait=900 poll=30 today
+  shift 2 2>/dev/null || true
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --ignorefile) ignorefile=${2:-}; [ -n "$ignorefile" ] || return 64; shift 2 ;;
+      --wait-seconds) wait=${2:-}; shift 2 ;;
+      --poll-seconds) poll=${2:-}; shift 2 ;;
+      *) echo "inspector: unknown option $1" >&2; return 64 ;;
+    esac
+  done
+  if ! [[ $repo =~ ^[a-z0-9][a-z0-9._/-]*$ ]] || ! [[ $sha7 =~ ^[0-9a-f]{7}$ ]] || ! is_uint "$wait" || ! is_uint "$poll"; then
+    echo "usage: vuln-gate.sh inspector <repository> <sha7> [--ignorefile F] [--wait-seconds N] [--poll-seconds N]" >&2
+    return 64
+  fi
+  local tag=sha-$sha7 work
+  work=$WORK
+  today=$(today_utc)
+
+  # The acceptance list: unexpired IDs of the same exception file(s) Trivy reads.
+  local files=() fl
+  if [ -n "$ignorefile" ]; then
+    [ -f "$ignorefile" ] || { echo "::error::ignore file $ignorefile does not exist"; return 2; }
+    files=("$ignorefile")
+  else
+    for fl in .trivyignore.yaml .trivyignore; do [ -f "$fl" ] && files+=("$fl"); done
+  fi
+  : > "$work/ignored"
+  for fl in ${files[@]+"${files[@]}"}; do
+    unexpired_ids "$fl" "$today" >> "$work/ignored" || { echo "::error::cannot read the exceptions in $fl"; return 2; }
+  done
+
+  local img
+  img=$(aws ecr batch-get-image --repository-name "$repo" --image-ids "imageTag=$tag" \
+    --accepted-media-types application/vnd.oci.image.index.v1+json application/vnd.docker.distribution.manifest.list.v2+json \
+      application/vnd.oci.image.manifest.v1+json application/vnd.docker.distribution.manifest.v2+json \
+    --output json 2>"$work/err") || { echo "::error::batch-get-image $repo:$tag failed: $(tr '\n' ' ' <"$work/err")"; return 2; }
+  local children
+  children=$(jq -r '
+    if (.images | length) != 1 then error("no image: \(.failures // [] | map(.failureCode + " " + .failureReason) | join("; "))") else . end
+    | .images[0] as $i | ($i.imageManifest | fromjson) as $m
+    | if ($m.manifests | type) == "array" then
+        $m.manifests[] | select((.annotations // {})["vnd.docker.reference.type"] != "attestation-manifest")
+          | select((.platform.os // "") == "linux") | .digest
+      else $i.imageId.imageDigest end' <<<"$img" 2>"$work/err") \
+    || { echo "::error::$repo:$tag: cannot read the manifest: $(tr '\n' ' ' <"$work/err")"; return 2; }
+  [ -n "$children" ] || { echo "::error::$repo:$tag: the image index has no linux image"; return 2; }
+
+  local deadline=$((SECONDS + wait)) d st page tok rc
+  : > "$work/rows"
+  for d in $children; do
+    [[ $d =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::$repo:$tag: bad child digest '$d'"; return 2; }
+    while :; do
+      page=$(scan_page "$repo" "$d" ""); rc=$?
+      case $rc in
+        0) st=$(jq -r '.imageScanStatus.status // "MISSING"' <<<"$page") ;;
+        3) st=ScanNotFoundException ;;
+        *) printf '%s\n' "$page"; return 2 ;;
+      esac
+      case $st in
+        ACTIVE|COMPLETE) break ;;
+        IN_PROGRESS|PENDING|ScanNotFoundException)
+          if [ "$SECONDS" -ge "$deadline" ]; then
+            echo "::error::$repo@$d: Inspector scan still $st after ${wait}s; the gate cannot pass an unscanned image"
+            summary "Inspector: $repo:$tag NOT SCANNED ($st after ${wait}s)"
+            return 2
+          fi
+          echo "$repo@$d: scan $st; waiting"
+          sleep "$poll" ;;
+        *)
+          echo "::error::$repo@$d: Inspector scan status $st; the gate cannot pass an unscanned image"
+          summary "Inspector: $repo:$tag NOT SCANNED ($st)"
+          return 2 ;;
+      esac
+    done
+    echo "$repo@$d: scan $st"
+    while :; do
+      jq -r '.imageScanFindings.enhancedFindings[]?
+        | select((.severity == "HIGH" or .severity == "CRITICAL") and .status == "ACTIVE")
+        | (.packageVulnerabilityDetails.vulnerabilityId // .title) as $id | .severity as $s
+        | (.packageVulnerabilityDetails.vulnerablePackages // [{}])[]
+        | [$id, $s, (.name // "?"), (.version // "?"), (.fixedInVersion // "")] | @tsv' <<<"$page" >> "$work/rows" \
+        || { echo "::error::$repo@$d: cannot read the findings"; return 2; }
+      tok=$(jq -r '.nextToken // ""' <<<"$page")
+      [ -n "$tok" ] || break
+      page=$(scan_page "$repo" "$d" "$tok") || { printf '%s\n' "$page"; return 2; }
+    done
+  done
+
+  local id sev pkg ver fixed bad=0
+  summary "### Inspector: $repo:$tag" "" "| Finding | Severity | Package | Version | Fixed in | Result |" "|---|---|---|---|---|---|"
+  while IFS=$'\t' read -r id sev pkg ver fixed; do
+    if grep -qxF -- "$id" "$work/ignored"; then
+      echo "::notice::$id ($sev) in $pkg $ver: accepted by an unexpired exception"
+      summary "| $id | $sev | $pkg | $ver | ${fixed:--} | accepted (exception) |"
+    else
+      echo "::error::$id ($sev) in $pkg $ver: ${fixed:+fixed in $fixed}${fixed:-no fixed version} (image $repo:$tag)"
+      summary "| $id | $sev | $pkg | $ver | ${fixed:--} | **fails** |"
+      bad=1
+    fi
+  done < <(sort -u "$work/rows")
+  if [ "$bad" = 1 ]; then
+    summary "" "Fix the dependency, or add an approved expiring entry to .trivyignore."
+    return 1
+  fi
+  [ -s "$work/rows" ] || summary "| none | | | | | pass |"
+  echo "Inspector: no unexcepted HIGH/CRITICAL finding in $repo:$tag"
+}
+
+dependabot() {
+  local repo=${1:-} range=${2:-}
+  if ! [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [ -z "$range" ]; then
+    echo "usage: vuln-gate.sh dependabot <owner/repo> <range>" >&2; return 64
+  fi
+  local work changed raw rows
+  work=$WORK
+  changed=$(git diff --name-only "$range" -- 2>"$work/err") \
+    || { echo "::error::git diff $range failed: $(tr '\n' ' ' <"$work/err")"; return 2; }
+  raw=$(gh api --paginate "repos/$repo/dependabot/alerts?state=open&severity=high,critical&per_page=100" 2>"$work/err") \
+    || { echo "::error::cannot list Dependabot alerts of $repo (failing closed): $(tr '\n' ' ' <"$work/err")"; return 2; }
+  # --paginate prints one JSON array per page; -s joins them.
+  rows=$(jq -rs 'if all(.[]; type == "array") then add // [] else error("not a list of alerts") end | .[]
+    | select(.state == "open" and ((.security_advisory.severity // "") | ascii_downcase | . == "high" or . == "critical"))
+    | [(.number | tostring), (.security_advisory.ghsa_id // "?"), (.security_advisory.cve_id // ""),
+       (.security_advisory.severity | ascii_upcase), (.dependency.package.ecosystem // "?"),
+       (.dependency.package.name // "?"), (.dependency.manifest_path // "")] | @tsv' <<<"$raw" 2>"$work/err") \
+    || { echo "::error::cannot read the Dependabot alerts of $repo: $(tr '\n' ' ' <"$work/err")"; return 2; }
+  local n ghsa cve sev eco pkg mf bad=0 ids
+  summary "### Dependabot: $repo" "" "| Alert | Advisory | Severity | Package | Manifest | Result |" "|---|---|---|---|---|---|"
+  while IFS=$'\t' read -r n ghsa cve sev eco pkg mf; do
+    [ -n "$n" ] || continue
+    ids=$ghsa${cve:+/$cve}
+    if [ -n "$mf" ] && grep -qxF -- "$mf" <<<"$changed"; then
+      echo "::notice::Dependabot alert #$n $ids ($sev) in $eco $pkg ($mf): this change edits $mf, so its fix is in flight"
+      summary "| #$n | $ids | $sev | $pkg | $mf | skipped (manifest changed) |"
+    else
+      echo "::error::Dependabot alert #$n $ids ($sev) in $eco $pkg ($mf) is open: fix it or dismiss it with a recorded reason"
+      summary "| #$n | $ids | $sev | $pkg | $mf | **fails** |"
+      bad=1
+    fi
+  done <<<"$rows"
+  [ -n "$rows" ] || summary "| none | | | | | pass |"
+  [ "$bad" = 0 ] || return 1
+  echo "Dependabot: no open HIGH/CRITICAL alert outside this change's manifests"
+}
+
 main() {
+  WORK=$(mktemp -d) || return 2
+  trap 'rm -rf "$WORK"' EXIT
   case "${1:-}" in
     trivyignore-lint)
       local file=${2:-} today
@@ -102,7 +288,9 @@ main() {
     unexpired_ids)
       [ -n "${2:-}" ] && [ -n "${3:-}" ] || { echo "usage: vuln-gate.sh unexpired_ids <file> <today>" >&2; return 64; }
       unexpired_ids "$2" "$3" ;;
-    *) echo "usage: vuln-gate.sh trivyignore-lint|unexpired_ids ..." >&2; return 64 ;;
+    inspector) shift; inspector "$@" ;;
+    dependabot) shift; dependabot "$@" ;;
+    *) echo "usage: vuln-gate.sh trivyignore-lint|unexpired_ids|inspector|dependabot ..." >&2; return 64 ;;
   esac
 }
 

@@ -1,0 +1,15 @@
+{
+  "images": [
+    {
+      "registryId": "111122223333",
+      "repositoryName": "example-service",
+      "imageId": {
+        "imageDigest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "imageTag": "sha-abc1234"
+      },
+      "imageManifest": "{\n  \"schemaVersion\": 2,\n  \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n  \"config\": {\n    \"mediaType\": \"application/vnd.oci.image.config.v1+json\",\n    \"digest\": \"sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\n    \"size\": 1200\n  },\n  \"layers\": []\n}",
+      "imageManifestMediaType": "application/vnd.oci.image.manifest.v1+json"
+    }
+  ],
+  "failures": []
+}

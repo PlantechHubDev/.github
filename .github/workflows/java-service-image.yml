@@ -43,9 +43,18 @@
 # release must take it from the queue run that built that image.
 #
 # Jobs: check (OIDC, looks for an existing image), build (Gradle with no AWS credentials, then OIDC and
-# push; skipped when check found the image), result (picks the digest; fails if there is none).
-# Callers' `needs` MUST point at this workflow's `digest` output and the workflow job itself, never at
-# check or build, so a skipped or failed build cannot read as success.
+# push; skipped when check found the image), result (picks the digest; fails if there is none),
+# vuln-gate (OIDC with the same role; scripts/vuln-gate.sh inspector waits up to 15 minutes for the
+# Inspector scan of every linux child of sha-<7> and fails on a HIGH/CRITICAL ACTIVE finding that no
+# unexpired entry of the caller's .trivyignore(.yaml) names; an unscanned image fails too. Runs whether
+# the image was pushed now or already existed; covered by scripts/test-vuln-gate.sh).
+# The `digest` output is vuln-gate's, which passes result's digest on only when the gate passed, so a
+# refused image has no digest. Callers' `needs` MUST point at this workflow's `digest` output and the
+# workflow job itself, never at check, build, result or vuln-gate, so a skipped or failed build or gate
+# cannot read as success: the workflow job fails when any of its jobs fails.
+# The push role (vars.ECR_PUSH_ROLE_ARN) also needs ecr:BatchGetImage and
+# ecr:DescribeImageScanFindings (and, unverified, inspector2:ListFindings for enhanced-scanning
+# findings) on the repository.
 #
 # Output digest: sha256:<64 hex> of the pushed image. If :sha-<7> already exists in ECR (a
 # queue re-run of the same commit; tags may be immutable) the build is skipped and that
@@ -112,8 +121,8 @@ on:
         required: false
     outputs:
       digest:
-        description: Digest (sha256:<64 hex>) of the image pushed as sha-<7>.
-        value: ${{ jobs.result.outputs.digest }}
+        description: Digest (sha256:<64 hex>) of the image pushed as sha-<7>, set only when its Inspector gate passed.
+        value: ${{ jobs.vuln-gate.outputs.digest }}
 
 permissions:
   contents: read
@@ -347,4 +356,48 @@ jobs:
             DIGEST=$BUILT
           fi
           [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no valid image digest (got '$DIGEST')"; exit 1; }
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
+  # The merge queue's Inspector gate: the image the queue would merge has no unexcepted HIGH/CRITICAL
+  # finding. Needs result, so it runs only once a valid digest exists (pushed now or found by check).
+  vuln-gate:
+    needs: result
+    runs-on: ubuntu-latest
+    # 15 minutes of waiting for the scan (--wait-seconds 900) plus the API calls.
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      digest: ${{ steps.gate.outputs.digest }}
+    env:
+      AWS_REGION: us-east-1
+    steps:
+      - name: Check out the repository (its .trivyignore)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out the shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: PlantechHubDev/.github
+          ref: ${{ inputs.checks-ref }}
+          path: .pth-checks
+          persist-credentials: false
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ inputs.role-to-assume }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Inspector findings (HIGH/CRITICAL)
+        id: gate
+        env:
+          SERVICE: ${{ inputs.service-name }}
+          DIGEST: ${{ needs.result.outputs.digest }}
+        run: |
+          SHA7=${GITHUB_SHA::7}
+          bash .pth-checks/scripts/vuln-gate.sh inspector "$SERVICE" "$SHA7" --wait-seconds 900 --poll-seconds 30
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
