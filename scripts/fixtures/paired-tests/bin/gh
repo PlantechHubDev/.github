@@ -8,7 +8,11 @@
 #                                               -> runs-<s>.json, or runs-<s>-<k>.json on the
 #                                                  k-th call when those exist (state in $GH_STATE)
 #   repos/<o>/<r>/actions/runs/<id>/jobs?per_page=100 -> jobs-<id>.json
-#   -X POST repos/<o>/<r>/actions/jobs/<id>/rerun -> logged, empty output
+#   -X POST repos/<o>/<r>/actions/jobs/<id>/rerun -> logged, empty output; on the k-th call,
+#                                                  fails with rerun-<id>-<k>.err's text when
+#                                                  that file exists (state in $GH_STATE)
+#   repos/<o>/<r>/contents/.github/workflows/ci.yml?ref=<s> (raw) -> ciyml-<s>.yml
+#   runs-<s>-<k>.err, when it exists, makes the k-th runs call fail with its text
 # graphql is never expected from these scripts and always fails.
 D=$(cd "$(dirname "$0")/.." && pwd)
 echo "$*" >> "${GH_LOG:?}"
@@ -21,6 +25,15 @@ for a in "$@"; do
   prev=$a
 done
 
+# fail_k <prefix>: bump the call count for <prefix>; fail with <prefix>-<k>.err when it exists.
+fail_k() {
+  local c k
+  c="${GH_STATE:?}/$(basename "$1").count"
+  k=$(( $(cat "$c" 2>/dev/null || echo 0) + 1 )); echo "$k" > "$c"
+  K=$k
+  if [ -f "$1-$k.err" ]; then cat "$1-$k.err" >&2; exit 1; fi
+}
+
 serve() {
   [ -f "$D/$1" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
   if [ -n "$jqf" ]; then jq -r "$jqf" "$D/$1"; else cat "$D/$1"; fi
@@ -31,14 +44,18 @@ case "$args" in
     echo "stub gh: graphql not expected" >&2; exit 1 ;;
   *"/actions/jobs/"*"/rerun "*)
     [ "$method" = POST ] || { echo "stub gh: rerun must be POST" >&2; exit 1; }
+    i=$(sed -n 's#.*/actions/jobs/\([0-9]*\)/rerun.*#\1#p' <<<"$args")
+    fail_k "$D/rerun-$i"
     exit 0 ;;
+  *"/contents/.github/workflows/ci.yml?ref="*)
+    s=$(sed -n 's#.*ci.yml?ref=\([0-9a-f]*\).*#\1#p' <<<"$args"); serve "ciyml-$s.yml" ;;
   *"/compare/"*"...master "*)
     s=$(sed -n 's#.*/compare/\([^.]*\)\.\.\.master .*#\1#p' <<<"$args"); serve "compare-$s.json" ;;
   *"/actions/workflows/ci.yml/runs?"*)
     s=$(sed -n 's#.*head_sha=\([0-9a-f]*\).*#\1#p' <<<"$args")
-    if [ -f "$D/runs-$s-1.json" ]; then
-      c="${GH_STATE:?}/runs-$s.count"; k=$(( $(cat "$c" 2>/dev/null || echo 0) + 1 )); echo "$k" > "$c"
-      serve "runs-$s-$k.json"
+    if [ -f "$D/runs-$s-1.json" ] || [ -f "$D/runs-$s-1.err" ]; then
+      fail_k "$D/runs-$s"
+      serve "runs-$s-$K.json"
     else
       serve "runs-$s.json"
     fi ;;

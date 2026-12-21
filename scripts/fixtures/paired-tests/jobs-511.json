@@ -1,0 +1,21 @@
+{
+  "total_count": 2,
+  "jobs": [
+    {
+      "id": 80,
+      "name": "build / test",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2020-01-01T00:00:00Z",
+      "run_attempt": 1
+    },
+    {
+      "id": 81,
+      "name": "paired-tests / check",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2020-01-01T00:00:00Z",
+      "run_attempt": 1
+    }
+  ]
+}

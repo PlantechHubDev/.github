@@ -1,0 +1,8 @@
+name: ci
+jobs:
+  build:
+    uses: PlantechHubDev/.github/.github/workflows/java-service-ci.yml@v3.6.0
+  paired-tests:
+    uses: PlantechHubDev/.github/.github/workflows/paired-tests.yml@v2.7.1
+  ci-ok:
+    needs: [build, paired-tests]

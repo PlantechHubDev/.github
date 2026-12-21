@@ -143,6 +143,7 @@ logs "9 POST jobs/77/rerun" "$GH_LOG" "-X POST repos/$RR/actions/jobs/77/rerun"
 logs "9 looks up ci.yml runs for the head" "$GH_LOG" "repos/$RR/actions/workflows/ci.yml/runs?head_sha=$(x40 4)&event=pull_request"
 logs "9 lists up to 100 jobs" "$GH_LOG" "repos/$RR/actions/runs/500/jobs?per_page=100"
 nologs "9 older run untouched" "$GH_LOG" "runs/499/jobs"
+logs "9 reads ci.yml at the head (raw)" "$GH_LOG" "repos/$RR/contents/.github/workflows/ci.yml?ref=$(x40 4)"
 run "rerun: no run found exits 0" 0 bash "$RERUN" $RR 21
 has "rerun: no run note" "no ci.yml run"
 nologs "rerun: no run, no POST" "$GH_LOG" POST
@@ -156,5 +157,46 @@ PAIRED_TESTS_POLL_INTERVAL=0 PAIRED_TESTS_POLL_TIMEOUT=0 \
   run "rerun: times out exits 1" 1 bash "$RERUN" $RR 24
 has "rerun: says timed out" "timed out"
 run "rerun: usage exits 64" 64 bash "$RERUN" $R 20
+# platform-tests#137: a repo whose ci.yml has no paired-tests check (planning-portal) is skipped.
+run "rerun: no paired-tests check exits 0" 0 bash "$RERUN" $RR 25
+has "rerun: no check notice" "has no paired-tests check"
+nologs "rerun: no check, no wait for the run" "$GH_LOG" "actions/workflows/ci.yml/runs"
+nologs "rerun: no check, no POST" "$GH_LOG" POST
+run "rerun: ci.yml unreadable exits 1" 1 bash "$RERUN" $RR 32
+has "rerun: names ci.yml" "cannot read .github/workflows/ci.yml"
+has "rerun: passes the API error on" "HTTP 404"
+# .github#86: a 403 "already running" from the re-run waits for the run, never fails the job.
+PAIRED_TESTS_POLL_INTERVAL=0 run "rerun: already running, then already re-ran exits 0" 0 bash "$RERUN" $RR 26
+has "rerun: already re-ran notice" "paired-tests already re-ran in attempt 2"
+is "rerun: one POST when already re-ran" "$(grep -c -- '-X POST' "$GH_LOG")" 1
+PAIRED_TESTS_POLL_INTERVAL=0 run "rerun: already running, then re-run once exits 0" 0 bash "$RERUN" $RR 27
+is "rerun: second POST after the wait" "$(grep -c -- '-X POST repos/'"$RR"'/actions/jobs/81/rerun' "$GH_LOG")" 2
+has "rerun: says it waited" "already running"
+has "rerun: re-run notice" "re-running job 81"
+PAIRED_TESTS_POLL_INTERVAL=0 PAIRED_TESTS_POLL_TIMEOUT=0 \
+  run "rerun: already running, wait times out exits 0" 0 bash "$RERUN" $RR 28
+has "rerun: timeout is a warning" "::warning::"
+has "rerun: warning names the run" "512"
+is "rerun: no second POST after a timeout" "$(grep -c -- '-X POST' "$GH_LOG")" 1
+run "rerun: another 403 exits 1" 1 bash "$RERUN" $RR 29
+has "rerun: other 403 keeps the API text" "Resource not accessible by integration"
+# .github#86: one retry when listing ci.yml runs fails, then fail with the API text.
+PAIRED_TESTS_POLL_INTERVAL=0 run "rerun: list error once, then works" 0 bash "$RERUN" $RR 30
+logs "rerun: POST after the retry" "$GH_LOG" "-X POST repos/$RR/actions/jobs/84/rerun"
+PAIRED_TESTS_POLL_INTERVAL=0 run "rerun: list error twice exits 1" 1 bash "$RERUN" $RR 31
+has "rerun: says cannot list" "cannot list ci.yml runs"
+has "rerun: list error keeps the API text" "HTTP 502"
+run "rerun: non-403 'already running' text exits 1" 1 bash "$RERUN" $RR 34
+has "rerun: non-403 keeps the API text" "HTTP 409"
+PAIRED_TESTS_POLL_INTERVAL=0 run "rerun: already running twice exits 0" 0 bash "$RERUN" $RR 35
+has "rerun: second refusal is a warning" "::warning::"
+is "rerun: two POSTs, no third" "$(grep -c -- '-X POST' "$GH_LOG")" 2
+run "rerun: commented-out paired-tests call is skipped" 0 bash "$RERUN" $RR 36
+has "rerun: commented-out call, no check notice" "has no paired-tests check"
+nologs "rerun: commented-out call, no POST" "$GH_LOG" POST
+# Listing the run's jobs fails (no jobs-515.json: HTTP 404): fail, never POST.
+run "rerun: jobs list error exits 1" 1 bash "$RERUN" $RR 33
+has "rerun: says cannot list the jobs" "cannot list the jobs of ci.yml run 515"
+nologs "rerun: jobs list error, no POST" "$GH_LOG" POST
 
 exit $status
