@@ -119,11 +119,11 @@ jobs:
         run: |
           set -euo pipefail
           if ! line=$(bash .pth-checks/scripts/mutation-pr.sh --list "$BASE"); then
-            echo "::error::mutation-pr.sh --list failed. checks-ref $CHECKS_REF must be v3.6.0 or later (older scripts have no --list); drop checks-ref from the caller or set it to this workflow's tag."
+            echo "::error::mutation-pr.sh --list failed (see above). If checks-ref ($CHECKS_REF) is older than v3.6.0, its script has no --list: drop checks-ref from the caller or set it to this workflow's tag."
             exit 1
           fi
           echo "$line"
-          if ! printf '%s\n' "$line" | grep -qE '^classes=\[.*\]$'; then
+          if ! [[ $line =~ ^classes=\[.*\]$ ]] || [ "$(printf '%s\n' "$line" | wc -l)" -ne 1 ]; then
             echo "::error::mutation-pr.sh --list printed no class list: $line"
             exit 1
           fi
