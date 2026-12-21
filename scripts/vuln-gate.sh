@@ -32,9 +32,9 @@ if path.endswith((".yaml", ".yml")):
     cur, dash_indent, key_indent = None, None, None
     for n, raw in enumerate(lines, 1):
         s = raw.split(" #")[0].rstrip()
-        if not s.strip(): continue
+        if not s.strip() or s.lstrip().startswith("#"): continue
         indent = len(s) - len(s.lstrip())
-        if indent == 0:                      # a top-level key such as `vulnerabilities:`
+        if indent == 0 and not re.match(r"-\s", s):  # a top-level key such as `vulnerabilities:`
             cur, dash_indent = None, None
             continue
         m = re.match(r"(\s*)-\s+(.*)$", s)
@@ -49,6 +49,11 @@ if path.endswith((".yaml", ".yml")):
         if m: cur[1] = m.group(1); continue
         m = re.match(r"\s*expired_at:\s*['\"]?(\d{4}-\d{2}-\d{2})", s)
         if m: cur[2] = m.group(1)
+    # Fail closed: every `id` key in the file (any indent, block or inline form) must be an entry read above.
+    id_keys = sum(len(re.findall(r"(?:^|[\s{,\-])id\s*:", l.split(" #")[0])) for l in lines if not l.lstrip().startswith("#"))
+    if id_keys != sum(1 for e in entries if e[1] is not None):
+        print(f"::error::{path}: could not account for every id entry; rewrite it in the plain block form")
+        sys.exit(1)
 else:
     for n, raw in enumerate(lines, 1):
         s = raw.strip()

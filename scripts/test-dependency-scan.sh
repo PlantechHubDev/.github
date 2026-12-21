@@ -108,6 +108,14 @@ vulnerabilities:
       - "a"
 YAML
 lint "lint yaml: reordered keys with expiry pass" 0 "$TMP/reorder4.yaml"
+printf 'vulnerabilities:\n- id: CVE-2025-11111\n  statement: x\n' > "$TMP/c0a.yaml"
+lint "lint yaml: column-0 list, id first, no expiry fails" 1 "$TMP/c0a.yaml"
+printf 'vulnerabilities:\n- statement: x\n  id: CVE-2025-11111\n' > "$TMP/c0b.yaml"
+lint "lint yaml: column-0 list, statement first, no expiry fails" 1 "$TMP/c0b.yaml"
+printf 'vulnerabilities:\n- statement: x\n  id: CVE-2025-11111\n  expired_at: 2027-01-20\n' > "$TMP/c0c.yaml"
+lint "lint yaml: column-0 list with expiry passes" 0 "$TMP/c0c.yaml"
+printf 'vulnerabilities:\n  - {id: CVE-2025-11111, statement: x}\n' > "$TMP/inline.yaml"
+lint "lint yaml: inline map the parser cannot read fails via cross-check" 1 "$TMP/inline.yaml"
 out=$(bash "$HERE/vuln-gate.sh" unexpired_ids "$TMP/lint_trailing_comment_crlf" 2026-12-21 2>&1 | tr '\n' ' ')
 if [ "$out" = "CVE-2025-11111 GHSA-abcd-efgh-ijkl " ]; then pass "unexpired_ids lists IDs"; else fail "unexpired_ids lists IDs" "got '$out'"; fi
 out=$(bash "$HERE/vuln-gate.sh" unexpired_ids "$TMP/expired-lint" 2026-12-21 2>&1)
