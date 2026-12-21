@@ -78,7 +78,9 @@
 #   4. pt-ref <service> --release <deployed>..<queue-sha>: the platform-tests commit (first release
 #      mode: pt-ref <service> master). More than one
 #      paired platform-tests PR in the range ("split the release") is exit 3; any other pt-ref
-#      error is exit 2, never a fallback to master.
+#      error is exit 2, never a fallback to master. A paired PR is tested as it would merge: its
+#      head merged with the platform-tests master just fetched, a throwaway commit (.github#88);
+#      a conflict is exit 3 ("update the branch").
 #   5. The handbook's pt-verify block (engineering-handbook testing.md, <!-- cmd:pt-verify -->),
 #      with --prod-fleet and the queue image by digest. Differences from the block, each needed
 #      for a non-interactive run: pt-ref's commit comes from step 4 (not --here); a busy pool is
@@ -99,7 +101,7 @@
 #
 # Exit: 0 pass; 1 simulation failed (env:up or tests); 2 resolver or setup error (ECS, ECR,
 # deployed sha, pt-ref, stack lease, worktree or npm ci; no RUNNING task outside first release mode); 3 more than one paired platform-tests
-# change; 4 AWS credentials unavailable (SSO expired, or the role's credentials missing or refused); 5 queue entry gone (its merge-queue branch no longer exists); 6 run
+# change, or the paired change conflicts with platform-tests master; 4 AWS credentials unavailable (SSO expired, or the role's credentials missing or refused); 5 queue entry gone (its merge-queue branch no longer exists); 6 run
 # limit reached (PTH_SIM_RUN_LIMIT_SECONDS after the stack lease); 64 usage. Prints "RESULT <rc>" last.
 # Retries (.github#87): the ECR lookup of the queue digest and the platform-tests fetch are each
 # retried once after PTH_SIM_RETRY_SECONDS (default 30) before they fail; an SSO error is not retried.
@@ -110,7 +112,7 @@ RUNNER_ENV="PTH_ECS_CLUSTER PTH_ECS_SERVICE_TEMPLATE PTH_AWS_PROFILE PTH_STACK_L
 SSO_ERRORS='Token has expired|refresh failed|SSO session .*(expired|invalid)|sso.*(expired|invalid)|Unable to locate credentials|ExpiredToken|The config profile .* could not be found|Error loading SSO Token'
 
 svc=${1-} digest=${2-} queue=${3-}
-deployed="" ptsha=""
+deployed="" ptsha="" ptrun="" ptmerged=""
 
 # summary <result text>: the step summary; a no-op outside Actions.
 summary() {
@@ -124,7 +126,7 @@ summary() {
     echo "| Queue image | \`${digest:-?}\` |"
     echo "| Queue commit | \`${queue:-?}\` |"
     echo "| Deployed commit (running in prod) | \`${deployed:-unknown}\` |"
-    echo "| platform-tests commit | \`${ptsha:-unknown}\` |"
+    echo "| platform-tests commit | \`${ptrun:-${ptsha:-unknown}}\`${ptmerged:+ (paired \`$ptsha\` merged onto master $ptmerged)} |"
     echo "| Result | $1 |"
   } >>"$GITHUB_STEP_SUMMARY"
 }
@@ -390,8 +392,33 @@ pt_fetch() {
   echo "pth-sim: platform-tests fetch failed; retrying in ${retry}s"; sleep "$retry"
   git -C "${PTH_PT_DIR}" fetch -q origin || { echo "pth-sim: platform-tests fetch failed again; giving up"; return 1; }
 }
-pt_fetch && { [ -e "$PT/.git" ] || git -C "${PTH_PT_DIR}" worktree add -q --detach "$PT" "$ptsha"; } &&
-  git -C "$PT" checkout -q --detach "$ptsha" && cd "$PT" && npm ci --no-audit --no-fund || exit 1
+# A paired platform-tests PR (pt-ref source "platform-tests#N ...") is tested as it would merge: its head
+# merged with the platform-tests master just fetched, so goldens another service's deployed change
+# already updated on master can't fail it (.github#88). The merge is a throwaway commit, never pushed;
+# a conflict is exit 3. A merge left in the reused worktree by a cancelled run is cleared first.
+pt_prepare() {
+  { [ -e "$PT/.git" ] || git -C "${PTH_PT_DIR}" worktree add -q --detach "$PT" "$ptsha"; } || return 1
+  git -C "$PT" merge --abort >/dev/null 2>&1
+  git -C "$PT" checkout -q --force --detach "$ptsha" || return 1
+  case ${ptref#* } in
+    platform-tests#*)
+      local m; m=$(git -C "$PT" rev-parse origin/master) || return 1
+      if ! git -C "$PT" merge-base --is-ancestor "$m" HEAD; then
+        if ! git -C "$PT" -c user.name=pth-sim -c user.email=pth-sim@example.invalid -c commit.gpgsign=false \
+            merge -q --no-ff --no-edit -m "pth-sim: ${ptref#* } merged onto master" "$m" >/dev/null 2>&1; then
+          git -C "$PT" merge --abort >/dev/null 2>&1
+          echo "paired ${ptref#* } conflicts with master: update the branch (merge platform-tests master into it)" > "$state/conflict"
+          return 3
+        fi
+        echo "$m" > "$state/ptmerged"
+      fi ;;
+  esac
+  git -C "$PT" rev-parse HEAD > "$state/ptrun"
+}
+pt_fetch || exit 1
+pt_prepare; prc=$?
+[ $prc = 3 ] && exit 3
+[ $prc = 0 ] && cd "$PT" && npm ci --no-audit --no-fund || exit 1
 : > "$state/ran"
 mcp=0
 if [ "$portal" = 0 ]; then up_args=(--portal --prod-fleet --image "${short}=${uri}@${digest}")
@@ -459,6 +486,12 @@ fi
 if [ -e "$state/sso" ]; then
   rm -rf "$state"
   finish 4 "$(creds_msg) (it expired while the run waited for a stack)" "$creds_label"
+fi
+[ -s "$state/ptrun" ] && ptrun=$(cat "$state/ptrun")
+[ -s "$state/ptmerged" ] && ptmerged=$(cat "$state/ptmerged")
+if [ -e "$state/conflict" ]; then
+  msg=$(cat "$state/conflict"); rm -rf "$state"
+  finish 3 "$msg" "paired platform-tests change conflicts with master"
 fi
 if [ ! -e "$state/ran" ]; then
   rm -rf "$state"
