@@ -8,7 +8,7 @@
 #       .trivyignore.yaml (`expired_at:` per entry).
 #   vuln-gate.sh unexpired_ids <file> <today>
 #       Prints the IDs whose expiry is on or after <today>, one per line (reused by inspector below).
-#   vuln-gate.sh inspector <repository> <sha7> [--ignorefile F] [--wait-seconds 900] [--poll-seconds 30]
+#   vuln-gate.sh inspector <repository> <sha7> --digest sha256:<64 hex> [--ignorefile F] [--wait-seconds 900] [--poll-seconds 30]
 #       The merge queue's Inspector gate on ECR image <repository>:sha-<sha7>. Reads the manifest
 #       (aws ecr batch-get-image); for an image index, every linux/* child (attestation manifests
 #       skipped), for a single-platform manifest the image itself. Polls each child's
@@ -16,14 +16,24 @@
 #       IN_PROGRESS, PENDING or not scanned yet (ScanNotFoundException) are waited on until
 #       --wait-seconds have passed (one deadline for all children). Findings with severity HIGH or
 #       CRITICAL and status ACTIVE count, less those whose vulnerability ID an unexpired entry of the
-#       ignore list names: --ignorefile, else the working directory's .trivyignore.yaml and
-#       .trivyignore (the same exception list Trivy reads). One ::error:: per finding left.
-#       Exit 0 pass, 1 findings, 2 not scanned, timed out, unsupported, or an AWS or file error.
+#       ignore list names: --ignorefile, else the working directory's .trivyignore.yaml if present,
+#       else its .trivyignore (the file dependency-scan.sh gives Trivy). One ::error:: per finding left.
+#       --digest (required) is the image the caller outputs: sha-<sha7> MUST resolve to it
+#       (describe-images), and that digest is what is read and scanned (batch-get-image imageDigest=).
+#       Basic-scanning results (imageScanFindings.findings), or HIGH/CRITICAL findingSeverityCounts
+#       with no enhanced finding returned, exit 2: the gate reads Inspector enhanced findings only.
+#       Exit 0 pass, 1 findings, 2 not scanned, timed out, unsupported, tag/digest mismatch, or an
+#       AWS or file error.
 #   vuln-gate.sh dependabot <owner/repo> <range>
 #       Open HIGH/CRITICAL Dependabot alerts of <owner/repo> (gh api --paginate). An alert whose
 #       dependency.manifest_path `git diff --name-only <range>` lists is skipped (its fix is in the
 #       change); any other fails, one ::error:: each. Exit 0 pass, 1 alerts, 2 a gh or git error
 #       (including the 403 of a repo with Dependabot alerts off: fail closed).
+#       The changed-manifest skip trusts that the change's own fix is checked elsewhere before it
+#       merges: for npm and pip manifests by the same job's Trivy fs scan (dependency-scan.sh over the
+#       lockfiles), and for Gradle repos, whose alerts name build.gradle as manifest_path, by the
+#       Gradle-lockfile dependency scan in java-service-ci.yml and java-library-ci.yml. An ecosystem
+#       neither scan covers gets its alert skipped on a change that edits the manifest, unchecked.
 # Both write a result table to $GITHUB_STEP_SUMMARY when it is set.
 # Exit: 0 ok, 1 lint failure or findings, 2 gate could not decide, 64 usage.
 set -uo pipefail
@@ -129,18 +139,20 @@ scan_page() {
 }
 
 inspector() {
-  local repo=${1:-} sha7=${2:-} ignorefile='' wait=900 poll=30 today
+  local repo=${1:-} sha7=${2:-} digest='' ignorefile='' wait=900 poll=30 today
   shift 2 2>/dev/null || true
   while [ $# -gt 0 ]; do
     case $1 in
+      --digest) digest=${2:-}; shift 2 ;;
       --ignorefile) ignorefile=${2:-}; [ -n "$ignorefile" ] || return 64; shift 2 ;;
       --wait-seconds) wait=${2:-}; shift 2 ;;
       --poll-seconds) poll=${2:-}; shift 2 ;;
       *) echo "inspector: unknown option $1" >&2; return 64 ;;
     esac
   done
-  if ! [[ $repo =~ ^[a-z0-9][a-z0-9._/-]*$ ]] || ! [[ $sha7 =~ ^[0-9a-f]{7}$ ]] || ! is_uint "$wait" || ! is_uint "$poll"; then
-    echo "usage: vuln-gate.sh inspector <repository> <sha7> [--ignorefile F] [--wait-seconds N] [--poll-seconds N]" >&2
+  if ! [[ $repo =~ ^[a-z0-9][a-z0-9._/-]*$ ]] || ! [[ $sha7 =~ ^[0-9a-f]{7}$ ]] || ! [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] \
+    || ! is_uint "$wait" || ! is_uint "$poll"; then
+    echo "usage: vuln-gate.sh inspector <repository> <sha7> --digest sha256:<64 hex> [--ignorefile F] [--wait-seconds N] [--poll-seconds N]" >&2
     return 64
   fi
   local tag=sha-$sha7 work
@@ -153,26 +165,37 @@ inspector() {
     [ -f "$ignorefile" ] || { echo "::error::ignore file $ignorefile does not exist"; return 2; }
     files=("$ignorefile")
   else
-    for fl in .trivyignore.yaml .trivyignore; do [ -f "$fl" ] && files+=("$fl"); done
+    # The file dependency-scan.sh gives Trivy: .trivyignore.yaml if present, else .trivyignore.
+    if [ -f .trivyignore.yaml ]; then files=(.trivyignore.yaml); elif [ -f .trivyignore ]; then files=(.trivyignore); fi
   fi
   : > "$work/ignored"
   for fl in ${files[@]+"${files[@]}"}; do
     unexpired_ids "$fl" "$today" >> "$work/ignored" || { echo "::error::cannot read the exceptions in $fl"; return 2; }
   done
 
+  # Scan exactly the image the job outputs: the tag must still name that digest.
+  local tagged
+  tagged=$(aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=$tag" --output json 2>"$work/err") \
+    || { echo "::error::describe-images $repo:$tag failed: $(tr '\n' ' ' <"$work/err")"; return 2; }
+  tagged=$(jq -r '.imageDetails[0].imageDigest // "nothing"' <<<"$tagged" 2>/dev/null) || tagged="unreadable"
+  if [ "$tagged" != "$digest" ]; then
+    echo "::error::$repo:$tag is $tagged, not the job's digest $digest; refusing to gate a different image"
+    return 2
+  fi
   local img
-  img=$(aws ecr batch-get-image --repository-name "$repo" --image-ids "imageTag=$tag" \
+  img=$(aws ecr batch-get-image --repository-name "$repo" --image-ids "imageDigest=$digest" \
     --accepted-media-types application/vnd.oci.image.index.v1+json application/vnd.docker.distribution.manifest.list.v2+json \
       application/vnd.oci.image.manifest.v1+json application/vnd.docker.distribution.manifest.v2+json \
     --output json 2>"$work/err") || { echo "::error::batch-get-image $repo:$tag failed: $(tr '\n' ' ' <"$work/err")"; return 2; }
   local children
   children=$(jq -r '
-    if (.images | length) != 1 then error("no image: \(.failures // [] | map(.failureCode + " " + .failureReason) | join("; "))") else . end
+    if (.images | length) != 1 then error("no image: \(.failures // [] | map(.failureCode + " " + .failureReason) | join("; "))")
+    elif .images[0].imageId.imageDigest != $want then error("batch-get-image returned \(.images[0].imageId.imageDigest)") else . end
     | .images[0] as $i | ($i.imageManifest | fromjson) as $m
     | if ($m.manifests | type) == "array" then
         $m.manifests[] | select((.annotations // {})["vnd.docker.reference.type"] != "attestation-manifest")
           | select((.platform.os // "") == "linux") | .digest
-      else $i.imageId.imageDigest end' <<<"$img" 2>"$work/err") \
+      else $i.imageId.imageDigest end' --arg want "$digest" <<<"$img" 2>"$work/err") \
     || { echo "::error::$repo:$tag: cannot read the manifest: $(tr '\n' ' ' <"$work/err")"; return 2; }
   [ -n "$children" ] || { echo "::error::$repo:$tag: the image index has no linux image"; return 2; }
 
@@ -204,22 +227,41 @@ inspector() {
       esac
     done
     echo "$repo@$d: scan $st"
+    local enhanced=0 basic=0 counted=0 counts=''
     while :; do
+      # Fields joined by the unit separator (\x1f), never tabs: `read` collapses repeated
+      # whitespace separators, so an empty field would shift the ones after it.
       jq -r '.imageScanFindings.enhancedFindings[]?
         | select((.severity == "HIGH" or .severity == "CRITICAL") and .status == "ACTIVE")
-        | (.packageVulnerabilityDetails.vulnerabilityId // .title) as $id | .severity as $s
+        | (.packageVulnerabilityDetails.vulnerabilityId // .title // .findingArn // "?") as $id | .severity as $s
         | (.packageVulnerabilityDetails.vulnerablePackages // [{}])[]
-        | [$id, $s, (.name // "?"), (.version // "?"), (.fixedInVersion // "")] | @tsv' <<<"$page" >> "$work/rows" \
-        || { echo "::error::$repo@$d: cannot read the findings"; return 2; }
+        | [$id, $s, (.name // "?"), (.version // "?"), (.fixedInVersion // "")] | map(tostring) | join("\u001f")' \
+        <<<"$page" >> "$work/rows" || { echo "::error::$repo@$d: cannot read the findings"; return 2; }
+      read -r e b c <<<"$(jq -r '.imageScanFindings as $f | [($f.enhancedFindings // [] | length), ($f.findings // [] | length),
+        (($f.findingSeverityCounts // {}) | (.HIGH // 0) + (.CRITICAL // 0))] | @sh' <<<"$page")"
+      enhanced=$((enhanced + e)); basic=$((basic + b)); [ "$c" -le "$counted" ] || counted=$c
+      [ -n "$counts" ] || counts=$(jq -c '.imageScanFindings.findingSeverityCounts // {}' <<<"$page")
       tok=$(jq -r '.nextToken // ""' <<<"$page")
       [ -n "$tok" ] || break
       page=$(scan_page "$repo" "$d" "$tok") || { printf '%s\n' "$page"; return 2; }
     done
+    # Basic scanning reports COMPLETE with results in .findings, which this gate does not read; and
+    # HIGH/CRITICAL counts that no enhanced finding accounts for mean results it cannot see. Fail closed.
+    if [ "$basic" -gt 0 ]; then
+      echo "::error::$repo@$d: $basic basic scanning findings (imageScanFindings.findings); this gate reads Inspector enhanced findings only, so it cannot decide. Turn on enhanced scanning for $repo"
+      summary "Inspector: $repo:$tag CANNOT DECIDE (basic scanning results)"
+      return 2
+    fi
+    if [ "$enhanced" = 0 ] && [ "$counted" -gt 0 ]; then
+      echo "::error::$repo@$d: findingSeverityCounts $counts report HIGH/CRITICAL findings but no enhanced finding was returned; the gate cannot decide"
+      summary "Inspector: $repo:$tag CANNOT DECIDE (severity counts without findings)"
+      return 2
+    fi
   done
 
   local id sev pkg ver fixed bad=0
   summary "### Inspector: $repo:$tag" "" "| Finding | Severity | Package | Version | Fixed in | Result |" "|---|---|---|---|---|---|"
-  while IFS=$'\t' read -r id sev pkg ver fixed; do
+  while IFS=$'\x1f' read -r id sev pkg ver fixed; do
     if grep -qxF -- "$id" "$work/ignored"; then
       echo "::notice::$id ($sev) in $pkg $ver: accepted by an unexpired exception"
       summary "| $id | $sev | $pkg | $ver | ${fixed:--} | accepted (exception) |"
@@ -253,11 +295,12 @@ dependabot() {
     | select(.state == "open" and ((.security_advisory.severity // "") | ascii_downcase | . == "high" or . == "critical"))
     | [(.number | tostring), (.security_advisory.ghsa_id // "?"), (.security_advisory.cve_id // ""),
        (.security_advisory.severity | ascii_upcase), (.dependency.package.ecosystem // "?"),
-       (.dependency.package.name // "?"), (.dependency.manifest_path // "")] | @tsv' <<<"$raw" 2>"$work/err") \
+       (.dependency.package.name // "?"), (.dependency.manifest_path // "")] | map(tostring) | join("\u001f")' <<<"$raw" 2>"$work/err") \
     || { echo "::error::cannot read the Dependabot alerts of $repo: $(tr '\n' ' ' <"$work/err")"; return 2; }
   local n ghsa cve sev eco pkg mf bad=0 ids
   summary "### Dependabot: $repo" "" "| Alert | Advisory | Severity | Package | Manifest | Result |" "|---|---|---|---|---|---|"
-  while IFS=$'\t' read -r n ghsa cve sev eco pkg mf; do
+  # \x1f-separated (see inspector): a GHSA-only advisory has an empty CVE field.
+  while IFS=$'\x1f' read -r n ghsa cve sev eco pkg mf; do
     [ -n "$n" ] || continue
     ids=$ghsa${cve:+/$cve}
     if [ -n "$mf" ] && grep -qxF -- "$mf" <<<"$changed"; then

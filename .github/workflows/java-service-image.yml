@@ -44,15 +44,16 @@
 #
 # Jobs: check (OIDC, looks for an existing image), build (Gradle with no AWS credentials, then OIDC and
 # push; skipped when check found the image), result (picks the digest; fails if there is none),
-# vuln-gate (OIDC with the same role; scripts/vuln-gate.sh inspector waits up to 15 minutes for the
-# Inspector scan of every linux child of sha-<7> and fails on a HIGH/CRITICAL ACTIVE finding that no
+# vuln-gate (OIDC with the same role; scripts/vuln-gate.sh inspector checks that sha-<7> still names
+# result's digest, then waits up to 15 minutes for the Inspector scan of every linux child of that
+# digest and fails on a HIGH/CRITICAL ACTIVE finding that no
 # unexpired entry of the caller's .trivyignore(.yaml) names; an unscanned image fails too. Runs whether
 # the image was pushed now or already existed; covered by scripts/test-vuln-gate.sh).
 # The `digest` output is vuln-gate's, which passes result's digest on only when the gate passed, so a
 # refused image has no digest. Callers' `needs` MUST point at this workflow's `digest` output and the
 # workflow job itself, never at check, build, result or vuln-gate, so a skipped or failed build or gate
 # cannot read as success: the workflow job fails when any of its jobs fails.
-# The push role (vars.ECR_PUSH_ROLE_ARN) also needs ecr:BatchGetImage and
+# From v4.0.0 the push role (vars.ECR_PUSH_ROLE_ARN) also needs ecr:BatchGetImage and
 # ecr:DescribeImageScanFindings (and, unverified, inspector2:ListFindings for enhanced-scanning
 # findings) on the repository.
 #
@@ -399,5 +400,5 @@ jobs:
           DIGEST: ${{ needs.result.outputs.digest }}
         run: |
           SHA7=${GITHUB_SHA::7}
-          bash .pth-checks/scripts/vuln-gate.sh inspector "$SERVICE" "$SHA7" --wait-seconds 900 --poll-seconds 30
+          bash .pth-checks/scripts/vuln-gate.sh inspector "$SERVICE" "$SHA7" --digest "$DIGEST" --wait-seconds 900 --poll-seconds 30
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"

@@ -38,7 +38,7 @@ on:
       checks-ref:
         description: Tag of PlantechHubDev/.github whose scripts the Coverage step uses (coverage-ratchet.py). A reusable workflow cannot read its own ref, so the default is bumped in each release; callers normally leave it.
         type: string
-        default: v3.7.0
+        default: v4.0.0
       trivy-image:
         description: Pinned Trivy Docker image for the Gradle dependency scan.
         type: string

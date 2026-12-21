@@ -13,11 +13,13 @@ export PATH="$FX/bin:$PATH"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 : > "$T/gitconfig"; export GIT_CONFIG_GLOBAL=$T/gitconfig GIT_CONFIG_NOSYSTEM=1
 export AWS_LOG=$T/aws.log GH_LOG=$T/gh.log FAKE_ECR_DIR=$T/ecr
-unset FAKE_BGI_DENIED FAKE_SCAN_ERR FAKE_GH_403 FAKE_ALERTS GITHUB_STEP_SUMMARY
+unset FAKE_BGI_DENIED FAKE_TAG_MISSING DIG FAKE_SCAN_ERR FAKE_GH_403 FAKE_ALERTS GITHUB_STEP_SUMMARY
 A=$(printf 'a%.0s' $(seq 64))   # linux/amd64 child
 B=$(printf 'b%.0s' $(seq 64))   # linux/arm64 child
 C=$(printf 'c%.0s' $(seq 64))   # attestation manifest
+D=$(printf 'd%.0s' $(seq 64))   # the image index (the job's digest)
 E=$(printf 'e%.0s' $(seq 64))   # a single-platform image
+F=$(printf 'f%.0s' $(seq 64))   # some other image
 status=0
 
 pass() { echo "PASS $1"; }
@@ -54,12 +56,17 @@ scan() {
     imageScanFindings: {enhancedFindings: map(select(. != null))}} + (if $next == "" then {} else {nextToken: $next} end)' > "$file"
 }
 pending() { echo "$2" > "$FAKE_ECR_DIR/pending/$1"; }
+# raw <hex> <jq filter>: a scan result of child <hex> written by a jq filter (basic-scan shapes).
+raw() { jq -n "$2" > "$FAKE_ECR_DIR/findings/$1.json"; }
 # ins <name> <want-exit> [extra args]: run the inspector gate (fast polling) in $T/repo; stdout+stderr in $out.
 mkdir -p "$T/repo"
 ins() {
   local name=$1 want=$2; shift 2
   : > "$AWS_LOG"
-  out=$(cd "$T/repo" && bash "$HERE/vuln-gate.sh" inspector example-service abc1234 --poll-seconds 0 --wait-seconds 0 "$@" 2>&1); code=$?
+  # --digest: $DIG, else the digest the fixture's image has (sha256:d... when it has none).
+  local dig=${DIG:-$(jq -r '.images[0].imageId.imageDigest // empty' "$FAKE_ECR_DIR/manifest.json")}
+  out=$(cd "$T/repo" && bash "$HERE/vuln-gate.sh" inspector example-service abc1234 --digest "${dig:-sha256:$D}" \
+    --poll-seconds 0 --wait-seconds 0 "$@" 2>&1); code=$?
   if [ "$code" = "$want" ]; then pass "$name"; else fail "$name" "exit $code want $want: $out"; fi
 }
 clean_two() { ecr index-two-children.json; scan "$A" ACTIVE; scan "$B" ACTIVE; }
@@ -67,7 +74,8 @@ clean_two() { ecr index-two-children.json; scan "$A" ACTIVE; scan "$B" ACTIVE; }
 # ---------------------------------------------------------------- inspector
 clean_two
 ins inspector_index_two_children_clean 0
-logs "clean: reads the sha-<7> tag" "$AWS_LOG" "--image-ids imageTag=sha-abc1234"
+logs "clean: resolves the sha-<7> tag" "$AWS_LOG" "ecr describe-images --repository-name example-service --image-ids imageTag=sha-abc1234"
+logs "clean: reads the manifest by the job's digest" "$AWS_LOG" "ecr batch-get-image --repository-name example-service --image-ids imageDigest=sha256:$D"
 logs "clean: scans the amd64 child" "$AWS_LOG" "imageDigest=sha256:$A"
 logs "clean: scans the arm64 child" "$AWS_LOG" "imageDigest=sha256:$B"
 errors "clean: no ::error::" "$out" 0
@@ -102,7 +110,12 @@ ins "inspector_default_trivyignore" 0
 rm "$T/repo/.trivyignore"
 printf 'vulnerabilities:\n  - id: CVE-2026-0001\n    expired_at: 2999-01-01\n' > "$T/repo/.trivyignore.yaml"
 ins "inspector_default_trivyignore_yaml" 0
-rm "$T/repo/.trivyignore.yaml"
+# Both present: like dependency-scan.sh (Trivy), only .trivyignore.yaml is read.
+printf 'vulnerabilities:\n  - id: CVE-2026-9999\n    expired_at: 2999-01-01\n' > "$T/repo/.trivyignore.yaml"
+cp "$T/ignore-ok" "$T/repo/.trivyignore"
+ins "inspector_yaml_wins_over_trivyignore" 1
+has "yaml wins: the .trivyignore-only entry does not apply" "$out" "::error::CVE-2026-0001"
+rm "$T/repo/.trivyignore.yaml" "$T/repo/.trivyignore"
 ins "inspector_missing_ignorefile_fails" 2 --ignorefile "$T/no-such-file"
 
 clean_two; scan "$A" ACTIVE "$(f CVE-2026-0003 MEDIUM ACTIVE busybox 1.37.0 1.37.0-r35)" "$(f CVE-2026-0004 LOW ACTIVE musl 1.2 1.3)"
@@ -155,9 +168,46 @@ ins "inspector_single_platform_manifest" 1
 logs "single platform: scans the image itself" "$AWS_LOG" "imageDigest=sha256:$E"
 has "single platform: names the CVE" "$out" "::error::CVE-2026-0009"
 
+# The job's digest is what is scanned: the tag must resolve to it.
+clean_two; echo "sha256:$F" > "$FAKE_ECR_DIR/tag-digest"
+ins "inspector_tag_digest_mismatch" 2
+has "tag mismatch: names the tag's digest" "$out" "sha256:$F"
+has "tag mismatch: names the job's digest" "$out" "sha256:$D"
+nologs "tag mismatch: scans nothing" "$AWS_LOG" "describe-image-scan-findings"
+clean_two
+FAKE_TAG_MISSING=1 ins "inspector_tag_missing" 2
+has "tag missing: names the tag" "$out" "sha-abc1234"
+
+# Basic scanning (status COMPLETE, results in .findings) is not what this gate reads: fail closed.
+ecr index-two-children.json; scan "$B" ACTIVE
+raw "$A" '{imageScanStatus: {status: "COMPLETE"}, imageScanFindings: {findingSeverityCounts: {HIGH: 1},
+  findings: [{name: "CVE-2026-0010", severity: "HIGH", attributes: [{key: "package_name", value: "openssl"}]}]}}'
+ins "inspector_basic_scan_findings_fail" 2
+has "basic findings: says basic scanning" "$out" "basic scanning"
+has "basic findings: an ::error::" "$out" "::error::"
+ecr index-two-children.json; scan "$B" ACTIVE
+raw "$A" '{imageScanStatus: {status: "COMPLETE"}, imageScanFindings: {findingSeverityCounts: {CRITICAL: 2}}}'
+ins "inspector_severity_counts_without_findings_fail" 2
+has "counts only: names the counts" "$out" "CRITICAL"
+# Counts that the enhanced findings account for (a SUPPRESSED HIGH) are fine.
+ecr index-two-children.json; scan "$B" ACTIVE
+raw "$A" "{imageScanStatus: {status: \"ACTIVE\"}, imageScanFindings: {findingSeverityCounts: {HIGH: 1},
+  enhancedFindings: [$(f CVE-2026-0011 HIGH SUPPRESSED curl 8.0 8.1)]}}"
+ins "inspector_counts_with_enhanced_findings_pass" 0
+
+# A finding with no vulnerability id and no title keeps its other fields in place.
+clean_two
+scan "$A" ACTIVE "$(f X HIGH ACTIVE pkgz 1.0 1.1 | jq -c 'del(.packageVulnerabilityDetails.vulnerabilityId, .title)')"
+ins "inspector_finding_without_id" 1
+has "no id: package, version and fix in place" "$out" "(HIGH) in pkgz 1.0: fixed in 1.1"
+
 ecr image-not-found.json
 ins "inspector_image_not_found" 2
 has "image not found: says so" "$out" "sha-abc1234"
+# The tag resolves but batch-get-image by digest returns nothing.
+ecr image-not-found.json; echo "sha256:$D" > "$FAKE_ECR_DIR/tag-digest"
+ins "inspector_digest_manifest_missing" 2
+has "digest manifest missing: shows the failure" "$out" "no image: ImageTagDoesNotMatchDigest"
 clean_two
 FAKE_BGI_DENIED=1 ins "inspector_batch_get_image_denied" 2
 FAKE_SCAN_ERR=AccessDeniedException ins "inspector_scan_denied" 2
@@ -176,6 +226,10 @@ out=$(bash "$HERE/vuln-gate.sh" inspector example-service abc1234 --wait-seconds
 if [ "$code" = 64 ]; then pass "inspector usage: bad wait"; else fail "inspector usage: bad wait" "exit $code: $out"; fi
 out=$(bash "$HERE/vuln-gate.sh" inspector 'bad repo' abc1234 2>&1); code=$?
 if [ "$code" = 64 ]; then pass "inspector usage: bad repository"; else fail "inspector usage: bad repository" "exit $code: $out"; fi
+out=$(bash "$HERE/vuln-gate.sh" inspector example-service abc1234 --wait-seconds 0 2>&1); code=$?
+if [ "$code" = 64 ]; then pass "inspector usage: no --digest"; else fail "inspector usage: no --digest" "exit $code: $out"; fi
+out=$(bash "$HERE/vuln-gate.sh" inspector example-service abc1234 --digest sha256:xyz 2>&1); code=$?
+if [ "$code" = 64 ]; then pass "inspector usage: bad --digest"; else fail "inspector usage: bad --digest" "exit $code: $out"; fi
 
 # ---------------------------------------------------------------- dependabot
 R=$T/git; mkdir -p "$R"
@@ -222,8 +276,16 @@ has "403: an ::error:: line" "$out" "::error::"
 FAKE_ALERTS="$FX/alerts-page1.json $FX/alerts-page2.json" dep dependabot_paginates 1 "$HEAD..$DOCS"
 has "paginates: page-1 alert" "$out" "#21"
 has "paginates: page-2 alert" "$out" "#22"
-has "paginates: page-2 GHSA without a CVE" "$out" "GHSA-dddd-eeee-ffff"
+has "paginates: page-2 GHSA without a CVE" "$out" "GHSA-dddd-eeee-ffff (HIGH) in npm lodash (web/package-lock.json)"
 errors "paginates: two ::error:: lines" "$out" 2
+
+# A GHSA-only advisory (no CVE id): the empty field must not shift the others.
+FAKE_ALERTS="$FX/alerts-nocve.json" dep "dependabot_no_cve_fails" 1 "$HEAD..$DOCS"
+has "no CVE: severity, ecosystem, package and manifest in place" "$out" \
+  "::error::Dependabot alert #31 GHSA-mmmm-nnnn-pppp (HIGH) in npm lodash (package-lock.json) is open"
+FAKE_ALERTS="$FX/alerts-nocve.json" dep "dependabot_no_cve_changed_manifest_skips" 0 "$BASE..$HEAD"
+errors "no CVE, changed manifest: no ::error::" "$out" 0
+has "no CVE, changed manifest: skip notice" "$out" "#31"
 
 FAKE_ALERTS="$FX/alerts-none.json" dep "dependabot_bad_range" 2 "nosuchref..$HEAD"
 : > "$T/summary"

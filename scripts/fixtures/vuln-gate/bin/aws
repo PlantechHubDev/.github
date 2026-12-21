@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Fake aws for test-vuln-gate.sh. Logs argv (one line) to $AWS_LOG. Serves files from $FAKE_ECR_DIR:
+#   ecr describe-images                     the tag's digest: $FAKE_ECR_DIR/tag-digest when present, else
+#                                           manifest.json's imageId.imageDigest; ImageNotFoundException
+#                                           when FAKE_TAG_MISSING=1 or there is neither
 #   ecr batch-get-image                     $FAKE_ECR_DIR/manifest.json; AccessDeniedException when
 #                                           FAKE_BGI_DENIED=1
 #   ecr describe-image-scan-findings        --image-id imageDigest=sha256:<hex> [--next-token T]:
@@ -17,6 +20,13 @@ arg() {
 }
 deny() { echo "An error occurred ($1) when calling the $2 operation: $3" >&2; exit 254; }
 case "${1-} ${2-}" in
+  "ecr describe-images")
+    if [ -f "${FAKE_ECR_DIR:?}/tag-digest" ]; then d=$(cat "$FAKE_ECR_DIR/tag-digest")
+    else d=$(jq -r '.images[0].imageId.imageDigest // empty' "$FAKE_ECR_DIR/manifest.json"); fi
+    if [ -n "${FAKE_TAG_MISSING:-}" ] || [ -z "$d" ]; then
+      deny ImageNotFoundException DescribeImages "The image with imageId {imageTag:'$(arg --image-ids "$@")'} does not exist"
+    fi
+    jq -n --arg d "$d" '{imageDetails: [{repositoryName: "example-service", imageDigest: $d, imageTags: ["sha-abc1234"]}]}' ;;
   "ecr batch-get-image")
     [ -z "${FAKE_BGI_DENIED:-}" ] || deny AccessDeniedException BatchGetImage denied
     cat "${FAKE_ECR_DIR:?}/manifest.json" ;;
