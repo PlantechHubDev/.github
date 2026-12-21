@@ -187,7 +187,8 @@ FAKE_QUEUE=sha256:$(printf 'f%.0s' $(seq 64)) run "queue digest not in this serv
 has "queue digest unknown: names the service" "not an image in $SVC"
 last "queue digest unknown: RESULT 2 is the last line" "RESULT 2"
 empty "queue digest unknown: no npm call" "$NPM_LOG"
-same "queue digest unknown: the lookup is retried once" "$(grep -c "imageDigest=$Q" "$AWS_LOG")" 2
+same "queue digest unknown: an image that is not there is not retried" "$(grep -c "imageDigest=$Q" "$AWS_LOG")" 1
+if [[ $out == *retrying* ]]; then fail "queue digest unknown: no retry, no wait" "output has a retry line: $out"; else pass "queue digest unknown: no retry, no wait"; fi
 has "queue digest unknown: keeps the AWS error text" "ImageNotFoundException"
 # .github#87: one retry of the ECR digest lookup and of the platform-tests fetch.
 rm -f "$FAKE_STATE"/*.count
@@ -206,6 +207,7 @@ has "fetch retry: says it retries" "retrying in 0s"
 rm -f "$FAKE_STATE"/*.count
 FAKE_FETCH_FAIL=2 run "platform-tests fetch fails twice exits 2 (the run did not start)" 2 $SVC "$Q" "$QSHA"
 has "fetch fails twice: keeps the git error text" "Connection reset by peer"
+has "fetch fails twice: says the retry failed too" "platform-tests fetch failed again"
 logs "fetch fails twice: stack released" "$STACK_LOG" "released"
 rm -f "$FAKE_STATE"/*.count
 FAKE_DEPLOYED_2=sha256:$(printf 'e%.0s' $(seq 64)) run "prod mid-deploy (two digests) exits 2" 2 $SVC "$Q" "$QSHA"

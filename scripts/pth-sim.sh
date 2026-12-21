@@ -314,11 +314,13 @@ else
 fi
 
 # The ECR lookup is retried once after $retry seconds (a throttle or a one-off API error), except
-# an SSO error, which is exit 4 at once; after the retry the error text is the second attempt's
-# (.github#87).
+# an SSO error (exit 4 at once) and ImageNotFoundException (the digest is not there: exit 2 at once);
+# after the retry the error text is the second attempt's (.github#87).
 ecr_digest() { aws ecr describe-images --repository-name "$svc" --image-ids "imageDigest=$digest" --output json >/dev/null 2>"$err"; }
 if ! ecr_digest; then
   grep -Eqi -- "$SSO_ERRORS" "$err" && finish 4 "$(creds_msg)" "$creds_label"
+  grep -q ImageNotFoundException "$err" \
+    && finish 2 "queue digest $digest is not an image in $svc's ECR repository: $(head -n 1 "$err")" "resolver error"
   echo "pth-sim: ECR lookup of $digest failed ($(head -n 1 "$err")); retrying in ${retry}s"
   sleep "$retry"
   ecr_digest || { grep -Eqi -- "$SSO_ERRORS" "$err" && finish 4 "$(creds_msg)" "$creds_label"
@@ -383,7 +385,11 @@ export DOCKER_CONFIG="$(mktemp -d)" DOCKER_HOST="$PTH_DOCKER_HOST"
 echo '{}' > "$DOCKER_CONFIG/config.json"; ln -s "$HOME/.docker/cli-plugins" "$DOCKER_CONFIG/cli-plugins"
 PT="${PTH_PT_DIR}/.worktrees/verify-${PTH_STACK:-1}"; export PTH_DEMO_DIR
 # The fetch is retried once after $retry seconds (a dropped connection), with git's error shown (.github#87).
-pt_fetch() { git -C "${PTH_PT_DIR}" fetch -q origin || { echo "pth-sim: platform-tests fetch failed; retrying in ${retry}s"; sleep "$retry"; git -C "${PTH_PT_DIR}" fetch -q origin; }; }
+pt_fetch() {
+  git -C "${PTH_PT_DIR}" fetch -q origin && return 0
+  echo "pth-sim: platform-tests fetch failed; retrying in ${retry}s"; sleep "$retry"
+  git -C "${PTH_PT_DIR}" fetch -q origin || { echo "pth-sim: platform-tests fetch failed again; giving up"; return 1; }
+}
 pt_fetch && { [ -e "$PT/.git" ] || git -C "${PTH_PT_DIR}" worktree add -q --detach "$PT" "$ptsha"; } &&
   git -C "$PT" checkout -q --detach "$ptsha" && cd "$PT" && npm ci --no-audit --no-fund || exit 1
 : > "$state/ran"
