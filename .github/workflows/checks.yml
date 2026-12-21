@@ -21,9 +21,11 @@
 #                (exp:YYYY-MM-DD, or expired_at) at most 90 days out; scripts/vuln-gate.sh
 #                trivyignore-lint fails an entry with none or a later one. Once an entry expires,
 #                Trivy reports the finding again and the job fails. A repo with nothing to scan passes.
+#                Each step writes its result to the step summary.
 #                Then, on pull_request and merge_group, the Dependabot step (scripts/vuln-gate.sh
 #                dependabot): an open HIGH/CRITICAL Dependabot alert fails the job unless the PR or
-#                queue range changes its manifest (the fix in flight); an API error, including the
+#                queue change itself edits its manifest (the fix in flight; diffed from the merge base,
+#                so the base branch's own changes don't count); an API error, including the
 #                403 of a repo with Dependabot alerts off, fails closed. On push it is a passing no-op.
 #                Needs `vulnerability-alerts: read`, so the caller's checks job MUST grant it too:
 #                  permissions:

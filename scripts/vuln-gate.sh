@@ -7,7 +7,9 @@
 #       finding again and the scan fails. Reads .trivyignore (`<ID> exp:YYYY-MM-DD [# comment]`) or
 #       .trivyignore.yaml (`expired_at:` per entry).
 #   vuln-gate.sh unexpired_ids <file> <today>
-#       Prints the IDs whose expiry is on or after <today>, one per line (reused by inspector below).
+#       Prints the IDs whose expiry is after <today> (Trivy treats exp: as midnight UTC, so an entry
+#       expires on its own day), one per line, for inspector below. A .trivyignore.yaml entry scoped by
+#       paths: or purls: is left out: Trivy accepts it only there, so it never accepts a whole image.
 #   vuln-gate.sh inspector <repository> <sha7> --digest sha256:<64 hex> [--ignorefile F] [--wait-seconds 900] [--poll-seconds 30]
 #       The merge queue's Inspector gate on ECR image <repository>:sha-<sha7>. Reads the manifest
 #       (aws ecr batch-get-image); for an image index, every linux/* child (attestation manifests
@@ -25,8 +27,9 @@
 #       Exit 0 pass, 1 findings, 2 not scanned, timed out, unsupported, tag/digest mismatch, or an
 #       AWS or file error.
 #   vuln-gate.sh dependabot <owner/repo> <range>
-#       Open HIGH/CRITICAL Dependabot alerts of <owner/repo> (gh api --paginate). An alert whose
-#       dependency.manifest_path `git diff --name-only <range>` lists is skipped (its fix is in the
+#       Open HIGH/CRITICAL Dependabot alerts of <owner/repo> (gh api --paginate; no page at all exits
+#       2). <range> is <base>..<head> (or <base>...<head>); an alert whose dependency.manifest_path
+#       `git diff --name-only <base>...<head>` (from the merge base) lists is skipped (its fix is in the
 #       change); any other fails, one ::error:: each. Exit 0 pass, 1 alerts, 2 a gh or git error
 #       (including the 403 of a repo with Dependabot alerts off: fail closed).
 #       The changed-manifest skip trusts that the change's own fix is checked elsewhere before it
@@ -68,14 +71,16 @@ if path.endswith((".yaml", ".yml")):
         if m and (dash_indent is None or indent == dash_indent):
             dash_indent = indent
             key_indent = len(s) - len(m.group(2))
-            cur = [n, None, None]; entries.append(cur)
+            cur = [n, None, None, False]; entries.append(cur)
             s = " " * key_indent + m.group(2)   # the first key sits on the dash line
             indent = key_indent
         if cur is None or indent != key_indent: continue
         m = re.match(r"\s*id:\s*['\"]?([^'\"\s]+)", s)
         if m: cur[1] = m.group(1); continue
         m = re.match(r"\s*expired_at:\s*['\"]?(\d{4}-\d{2}-\d{2})", s)
-        if m: cur[2] = m.group(1)
+        if m: cur[2] = m.group(1); continue
+        # paths: or purls: scope the entry (Trivy accepts the finding only there): never image-wide.
+        if re.match(r"\s*(paths|purls)\s*:", s): cur[3] = True
     # Fail closed: every `id` key in the file (any indent, block or inline form) must be an entry read above.
     id_keys = sum(len(re.findall(r"(?:^|[\s{,\-])id\s*:", l.split(" #")[0])) for l in lines if not l.lstrip().startswith("#"))
     if id_keys != sum(1 for e in entries if e[1] is not None):
@@ -91,9 +96,9 @@ else:
         for p in parts[1:]:
             m = re.fullmatch(r"exp:(\d{4}-\d{2}-\d{2})", p)
             if m: exp = m.group(1)
-        entries.append([n, parts[0], exp])
+        entries.append([n, parts[0], exp, False])
 bad = 0
-for n, eid, exp in entries:
+for n, eid, exp, scoped in entries:
     if eid is None:
         if mode == "lint":
             print(f"::error file={path},line={n}::entry has no readable id; cannot check its expiry"); bad += 1
@@ -107,7 +112,8 @@ for n, eid, exp in entries:
             print(f"::error file={path},line={n}::{eid} has no valid expiry (exp:YYYY-MM-DD / expired_at); exceptions MUST expire"); bad += 1
         elif d > limit:
             print(f"::error file={path},line={n}::{eid} expires {d}, more than {maxd} days after {today} (latest allowed {limit})"); bad += 1
-    elif d is not None and d >= today:
+    elif d is not None and d > today and not scoped:
+        # Trivy reads exp: as midnight UTC, so an entry has expired on its own day.
         print(eid)
 sys.exit(1 if bad else 0)
 PY
@@ -143,10 +149,13 @@ inspector() {
   shift 2 2>/dev/null || true
   while [ $# -gt 0 ]; do
     case $1 in
-      --digest) digest=${2:-}; shift 2 ;;
-      --ignorefile) ignorefile=${2:-}; [ -n "$ignorefile" ] || return 64; shift 2 ;;
-      --wait-seconds) wait=${2:-}; shift 2 ;;
-      --poll-seconds) poll=${2:-}; shift 2 ;;
+      --digest|--ignorefile|--wait-seconds|--poll-seconds)
+        [ $# -ge 2 ] && [ -n "$2" ] || { echo "inspector: $1 needs a value" >&2; return 64; }
+        case $1 in
+          --digest) digest=$2 ;; --ignorefile) ignorefile=$2 ;;
+          --wait-seconds) wait=$2 ;; --poll-seconds) poll=$2 ;;
+        esac
+        shift 2 ;;
       *) echo "inspector: unknown option $1" >&2; return 64 ;;
     esac
   done
@@ -237,8 +246,16 @@ inspector() {
         | (.packageVulnerabilityDetails.vulnerablePackages // [{}])[]
         | [$id, $s, (.name // "?"), (.version // "?"), (.fixedInVersion // "")] | map(tostring) | join("\u001f")' \
         <<<"$page" >> "$work/rows" || { echo "::error::$repo@$d: cannot read the findings"; return 2; }
-      read -r e b c <<<"$(jq -r '.imageScanFindings as $f | [($f.enhancedFindings // [] | length), ($f.findings // [] | length),
-        (($f.findingSeverityCounts // {}) | (.HIGH // 0) + (.CRITICAL // 0))] | @sh' <<<"$page")"
+      local nums e b c h
+      nums=$(jq -r '.imageScanFindings as $f | [($f.enhancedFindings // [] | length), ($f.findings // [] | length),
+        (($f.findingSeverityCounts // {}) | (.HIGH // 0), (.CRITICAL // 0))]
+        | map(if type == "number" then tostring else "not-a-number" end) | join(" ")' <<<"$page" 2>"$work/err") \
+        || { echo "::error::$repo@$d: cannot read the scan's counts: $(tr '\n' ' ' <"$work/err")"; return 2; }
+      read -r e b c h <<<"$nums"
+      if ! is_uint "$e" || ! is_uint "$b" || ! is_uint "$c" || ! is_uint "${h:-}"; then
+        echo "::error::$repo@$d: finding counts are not whole numbers ($nums); the gate cannot decide"; return 2
+      fi
+      c=$((c + h))
       enhanced=$((enhanced + e)); basic=$((basic + b)); [ "$c" -le "$counted" ] || counted=$c
       [ -n "$counts" ] || counts=$(jq -c '.imageScanFindings.findingSeverityCounts // {}' <<<"$page")
       tok=$(jq -r '.nextToken // ""' <<<"$page")
@@ -286,12 +303,17 @@ dependabot() {
   fi
   local work changed raw rows
   work=$WORK
-  changed=$(git diff --name-only "$range" -- 2>"$work/err") \
+  # Three-dot: the changes since the merge base, so a manifest the base branch changed after the
+  # PR branched is not counted as the PR's own fix (on merge_group the base is the merge base anyway).
+  local diffrange=$range
+  [[ $range == *...* ]] || diffrange=${range/../...}
+  changed=$(git diff --name-only "$diffrange" -- 2>"$work/err") \
     || { echo "::error::git diff $range failed: $(tr '\n' ' ' <"$work/err")"; return 2; }
   raw=$(gh api --paginate "repos/$repo/dependabot/alerts?state=open&severity=high,critical&per_page=100" 2>"$work/err") \
     || { echo "::error::cannot list Dependabot alerts of $repo (failing closed): $(tr '\n' ' ' <"$work/err")"; return 2; }
   # --paginate prints one JSON array per page; -s joins them.
-  rows=$(jq -rs 'if all(.[]; type == "array") then add // [] else error("not a list of alerts") end | .[]
+  rows=$(jq -rs 'if length == 0 then error("gh returned no page")
+    elif all(.[]; type == "array") then add else error("not a list of alerts") end | .[]
     | select(.state == "open" and ((.security_advisory.severity // "") | ascii_downcase | . == "high" or . == "critical"))
     | [(.number | tostring), (.security_advisory.ghsa_id // "?"), (.security_advisory.cve_id // ""),
        (.security_advisory.severity | ascii_upcase), (.dependency.package.ecosystem // "?"),

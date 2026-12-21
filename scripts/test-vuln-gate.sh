@@ -117,6 +117,32 @@ ins "inspector_yaml_wins_over_trivyignore" 1
 has "yaml wins: the .trivyignore-only entry does not apply" "$out" "::error::CVE-2026-0001"
 rm "$T/repo/.trivyignore.yaml" "$T/repo/.trivyignore"
 ins "inspector_missing_ignorefile_fails" 2 --ignorefile "$T/no-such-file"
+# Trivy reads exp: as midnight UTC, so an entry expires on its own day: not accepted today.
+printf 'CVE-2026-0001 exp:%s\n' "$(date -u +%Y-%m-%d)" > "$T/ignore-today"
+ins "inspector_ignore_expiring_today_not_accepted" 1 --ignorefile "$T/ignore-today"
+has "expiring today: the finding fails" "$out" "::error::CVE-2026-0001"
+printf 'CVE-2026-0001 exp:2026-12-21\nCVE-2026-0002 exp:2026-12-22\n' > "$T/ignore-days"
+out=$(bash "$HERE/vuln-gate.sh" unexpired_ids "$T/ignore-days" 2026-12-21 2>&1 | tr '\n' ' ')
+if [ "$out" = "CVE-2026-0002 " ]; then pass "unexpired_ids: an entry expiring today is expired"; else fail "unexpired_ids: an entry expiring today is expired" "got '$out'"; fi
+# A yaml entry scoped by paths: or purls: accepts the finding only there for Trivy: never image-wide.
+cat > "$T/ignore-scoped.yaml" <<'YAML'
+vulnerabilities:
+  - id: CVE-2026-0001
+    paths:
+      - "web/package-lock.json"
+    expired_at: 2999-01-01
+  - id: CVE-2026-0002
+    purls: ["pkg:npm/zlib@1.2"]
+    expired_at: 2999-01-01
+  - id: CVE-2026-0003
+    expired_at: 2999-01-01
+YAML
+out=$(bash "$HERE/vuln-gate.sh" unexpired_ids "$T/ignore-scoped.yaml" 2026-12-21 2>&1 | tr '\n' ' ')
+if [ "$out" = "CVE-2026-0003 " ]; then pass "unexpired_ids: scoped yaml entries are skipped"; else fail "unexpired_ids: scoped yaml entries are skipped" "got '$out'"; fi
+clean_two; scan "$A" ACTIVE "$(f CVE-2026-0001 HIGH ACTIVE openssl 3.0.1 3.0.2)" "$(f CVE-2026-0002 HIGH ACTIVE zlib 1.2 1.3)"
+ins "inspector_scoped_ignore_not_image_wide" 1 --ignorefile "$T/ignore-scoped.yaml"
+has "scoped paths: entry does not accept" "$out" "::error::CVE-2026-0001"
+has "scoped purls: entry does not accept" "$out" "::error::CVE-2026-0002"
 
 clean_two; scan "$A" ACTIVE "$(f CVE-2026-0003 MEDIUM ACTIVE busybox 1.37.0 1.37.0-r35)" "$(f CVE-2026-0004 LOW ACTIVE musl 1.2 1.3)"
 ins "inspector_medium_ignored" 0
@@ -194,6 +220,15 @@ ecr index-two-children.json; scan "$B" ACTIVE
 raw "$A" "{imageScanStatus: {status: \"ACTIVE\"}, imageScanFindings: {findingSeverityCounts: {HIGH: 1},
   enhancedFindings: [$(f CVE-2026-0011 HIGH SUPPRESSED curl 8.0 8.1)]}}"
 ins "inspector_counts_with_enhanced_findings_pass" 0
+for bad in '"2"' '1.5' '-1' '"x"'; do
+  ecr index-two-children.json; scan "$B" ACTIVE
+  raw "$A" "{imageScanStatus: {status: \"ACTIVE\"}, imageScanFindings: {findingSeverityCounts: {HIGH: $bad}, enhancedFindings: []}}"
+  ins "inspector_bad_severity_count_$bad" 2
+  has "bad count $bad: says so" "$out" "not whole numbers"
+done
+ecr index-two-children.json; scan "$B" ACTIVE
+raw "$A" '{imageScanStatus: {status: "ACTIVE"}, imageScanFindings: "not an object"}'
+ins "inspector_unreadable_scan_body" 2
 
 # A finding with no vulnerability id and no title keeps its other fields in place.
 clean_two
@@ -230,6 +265,16 @@ out=$(bash "$HERE/vuln-gate.sh" inspector example-service abc1234 --wait-seconds
 if [ "$code" = 64 ]; then pass "inspector usage: no --digest"; else fail "inspector usage: no --digest" "exit $code: $out"; fi
 out=$(bash "$HERE/vuln-gate.sh" inspector example-service abc1234 --digest sha256:xyz 2>&1); code=$?
 if [ "$code" = 64 ]; then pass "inspector usage: bad --digest"; else fail "inspector usage: bad --digest" "exit $code: $out"; fi
+# bounded <args>: vuln-gate.sh with a 10 s watchdog (an option with no value must not loop); output in $out.
+bounded() {
+  bash "$HERE/vuln-gate.sh" "$@" > "$T/bounded" 2>&1 & local p=$!
+  ( sleep 10; kill "$p" 2>/dev/null ) & local w=$!
+  wait "$p"; code=$?; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null; out=$(cat "$T/bounded")
+}
+for opt in --digest --wait-seconds --poll-seconds --ignorefile; do
+  bounded inspector example-service abc1234 "$opt"
+  if [ "$code" = 64 ]; then pass "inspector usage: $opt with no value"; else fail "inspector usage: $opt with no value" "exit $code: $out"; fi
+done
 
 # ---------------------------------------------------------------- dependabot
 R=$T/git; mkdir -p "$R"
@@ -288,6 +333,18 @@ errors "no CVE, changed manifest: no ::error::" "$out" 0
 has "no CVE, changed manifest: skip notice" "$out" "#31"
 
 FAKE_ALERTS="$FX/alerts-none.json" dep "dependabot_bad_range" 2 "nosuchref..$HEAD"
+FAKE_ALERTS="" dep "dependabot_zero_pages" 2 "$HEAD..$DOCS"
+has "zero pages: says so" "$out" "no page"
+
+# A PR branched before the base branch changed package-lock.json: the PR itself changes only the README.
+# The changed set is the merge base..head (three-dot), so master's own change is not the PR's fix.
+G checkout -q -b pr "$BASE"
+echo z > "$R/README.md"; G add -A; G commit -q -m "docs: pr"
+PR=$(G rev-parse HEAD)
+G checkout -q -
+FAKE_ALERTS="$FX/alerts-high.json" dep "dependabot_pr_range_uses_merge_base" 1 "$HEAD..$PR"
+has "merge base: the alert fails" "$out" "::error::Dependabot alert #14"
+FAKE_ALERTS="$FX/alerts-high.json" dep "dependabot_three_dot_range_accepted" 1 "$HEAD...$PR"
 : > "$T/summary"
 FAKE_ALERTS="$FX/alerts-high.json" GITHUB_STEP_SUMMARY=$T/summary dep "dependabot_summary_run" 1 "$HEAD..$DOCS"
 logs "dependabot summary: lists the alert" "$T/summary" "GHSA-rfgr-cjwv-66j6"
