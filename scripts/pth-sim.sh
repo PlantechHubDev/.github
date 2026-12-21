@@ -101,6 +101,8 @@
 # deployed sha, pt-ref, stack lease, worktree or npm ci; no RUNNING task outside first release mode); 3 more than one paired platform-tests
 # change; 4 AWS credentials unavailable (SSO expired, or the role's credentials missing or refused); 5 queue entry gone (its merge-queue branch no longer exists); 6 run
 # limit reached (PTH_SIM_RUN_LIMIT_SECONDS after the stack lease); 64 usage. Prints "RESULT <rc>" last.
+# Retries (.github#87): the ECR lookup of the queue digest and the platform-tests fetch are each
+# retried once after PTH_SIM_RETRY_SECONDS (default 30) before they fail; an SSO error is not retried.
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -162,6 +164,8 @@ limit_default=9000
 [ "$svc" = mcp-service ] && limit_default=11400
 limit=${PTH_SIM_RUN_LIMIT_SECONDS:-$limit_default}
 [[ $limit =~ ^[1-9][0-9]*$ ]] || usage "PTH_SIM_RUN_LIMIT_SECONDS must be a positive whole number of seconds (got '$limit')"
+retry=${PTH_SIM_RETRY_SECONDS:-30}
+[[ $retry =~ ^[0-9]+$ ]] || usage "PTH_SIM_RETRY_SECONDS must be a whole number of seconds (got '$retry')"
 case "${PTH_AWS_AUTH:-}" in
   "") ;;
   env) r=""; for v in $RUNNER_ENV; do [ "$v" = PTH_AWS_PROFILE ] || r="$r $v"; done; RUNNER_ENV=${r# } ;;
@@ -309,9 +313,17 @@ else
   [[ $running =~ ^sha256:[0-9a-f]{64}$ ]] || finish 2 "$ecs reports a malformed digest '$running'" "resolver error"
 fi
 
-aws ecr describe-images --repository-name "$svc" --image-ids "imageDigest=$digest" --output json >/dev/null 2>"$err" \
-  || { grep -Eqi -- "$SSO_ERRORS" "$err" && finish 4 "$(creds_msg)" "$creds_label"
-       finish 2 "queue digest $digest is not an image in $svc's ECR repository: $(head -n 1 "$err")" "resolver error"; }
+# The ECR lookup is retried once after $retry seconds (a throttle or a one-off API error), except
+# an SSO error, which is exit 4 at once; after the retry the error text is the second attempt's
+# (.github#87).
+ecr_digest() { aws ecr describe-images --repository-name "$svc" --image-ids "imageDigest=$digest" --output json >/dev/null 2>"$err"; }
+if ! ecr_digest; then
+  grep -Eqi -- "$SSO_ERRORS" "$err" && finish 4 "$(creds_msg)" "$creds_label"
+  echo "pth-sim: ECR lookup of $digest failed ($(head -n 1 "$err")); retrying in ${retry}s"
+  sleep "$retry"
+  ecr_digest || { grep -Eqi -- "$SSO_ERRORS" "$err" && finish 4 "$(creds_msg)" "$creds_label"
+                  finish 2 "queue digest $digest is not an image in $svc's ECR repository: $(head -n 1 "$err")" "resolver error"; }
+fi
 awsj ecr describe-repositories --repository-names "$svc"
 uri=$(jq -r '.repositories[0].repositoryUri // empty' <<<"$J")
 [[ $uri =~ ^[a-z0-9.-]+/[a-z0-9._-]+$ ]] || finish 2 "ECR repository URI for $svc is missing or malformed (got '$uri')" "resolver error"
@@ -370,7 +382,9 @@ pth_stack_phase prepare
 export DOCKER_CONFIG="$(mktemp -d)" DOCKER_HOST="$PTH_DOCKER_HOST"
 echo '{}' > "$DOCKER_CONFIG/config.json"; ln -s "$HOME/.docker/cli-plugins" "$DOCKER_CONFIG/cli-plugins"
 PT="${PTH_PT_DIR}/.worktrees/verify-${PTH_STACK:-1}"; export PTH_DEMO_DIR
-git -C "${PTH_PT_DIR}" fetch -q origin && { [ -e "$PT/.git" ] || git -C "${PTH_PT_DIR}" worktree add -q --detach "$PT" "$ptsha"; } &&
+# The fetch is retried once after $retry seconds (a dropped connection), with git's error shown (.github#87).
+pt_fetch() { git -C "${PTH_PT_DIR}" fetch -q origin || { echo "pth-sim: platform-tests fetch failed; retrying in ${retry}s"; sleep "$retry"; git -C "${PTH_PT_DIR}" fetch -q origin; }; }
+pt_fetch && { [ -e "$PT/.git" ] || git -C "${PTH_PT_DIR}" worktree add -q --detach "$PT" "$ptsha"; } &&
   git -C "$PT" checkout -q --detach "$ptsha" && cd "$PT" && npm ci --no-audit --no-fund || exit 1
 : > "$state/ran"
 mcp=0
