@@ -101,7 +101,7 @@
 #
 # Exit: 0 pass; 1 simulation failed (env:up or tests); 2 resolver or setup error (ECS, ECR,
 # deployed sha, pt-ref, stack lease, worktree or npm ci; no RUNNING task outside first release mode); 3 more than one paired platform-tests
-# change, or the paired change conflicts with platform-tests master; 4 AWS credentials unavailable (SSO expired, or the role's credentials missing or refused); 5 queue entry gone (its merge-queue branch no longer exists; red but not a failure of the change: the queue ignores a dropped entry's result, and it takes no pth-test stack and sets no release label, so it counts in neither the stack nor the change failure metrics); 6 run
+# change, or the paired change conflicts with platform-tests master; 4 AWS credentials unavailable (SSO expired, or the role's credentials missing or refused); 5 queue entry gone (its merge-queue branch no longer exists; red, but not a failure of the change: see step 1b); 6 run
 # limit reached (PTH_SIM_RUN_LIMIT_SECONDS after the stack lease); 64 usage. Prints "RESULT <rc>" last.
 # Retries (.github#87): the ECR lookup of the queue digest and the platform-tests fetch are each
 # retried once after PTH_SIM_RETRY_SECONDS (default 30) before they fail; an SSO error is not retried.
@@ -265,7 +265,8 @@ if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$qbranch" >/dev/null 2>"$err
   if grep -q 'HTTP 404' "$err"; then
     # Still exit 5 (red): reporting it as passed would let a token or permission fault, which also
     # 404s, turn the prod simulation off unseen (.github#87, option A rejected). A dropped entry's
-    # result is not used by the merge queue, so this only has to say that plainly.
+    # result is not used by the merge queue, so this only has to say that plainly. It runs before the
+    # stack lock and sets no release label, so it counts in neither the stack nor the change failure metrics.
     echo "::notice::queue entry gone: nothing to do; GitHub ignores this run's result (the merge queue builds a new entry)"
     finish 5 "queue entry gone: $GITHUB_REPOSITORY has no branch $qbranch any more (the merge queue dropped this entry); not starting a stale simulation" "skipped: entry gone (not a failure of the change); queue entry gone"
   fi
