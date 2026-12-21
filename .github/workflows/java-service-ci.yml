@@ -16,7 +16,9 @@
 #
 # Jobs:
 #   test        fails if a committed *.gradle file declares mavenLocal(), then
-#               Gradle clean build (tests included), reports, JUnit summary, and
+#               Gradle clean build (tests included), Gradle dependency scan
+#               (lockfiles for every configuration, Trivy fails on HIGH/CRITICAL
+#               apart from .trivyignore entries), reports, JUnit summary, and
 #               the jar uploaded for image-scan. Skipped on Dependabot runs.
 #   image-scan  builds the image from the test job's jar with the repo's
 #               Dockerfile (not pushed) and runs Trivy: any CRITICAL or HIGH
@@ -57,6 +59,10 @@ on:
         description: Space-separated names of provider services whose contract results gate this consumer's pull requests, e.g. "provider-b". For each, the PR's pact file build/pacts/<this repo>-<provider>.json is compared with the one on the default branch, and every added or changed interaction must have passed on the provider's default branch (results published as pact-results-<provider>). Runs on pull_request and merge_group events targeting the default branch only. Empty (the default) adds no gate.
         type: string
         default: ''
+      trivy-image:
+        description: Pinned Trivy Docker image for the Gradle dependency scan.
+        type: string
+        default: aquasec/trivy:0.74.0
     secrets:
       PUBLISH_TOKEN:
         description: Reads com.plantechhub packages from GitHub Packages (Maven) during the Gradle build.
@@ -237,6 +243,18 @@ jobs:
           ref: ${{ inputs.checks-ref }}
           path: .pth-checks
           persist-credentials: false
+
+      # Dependency scan. Writes Gradle lockfiles for every configuration (the init script; never committed,
+      # the CI checkout is throwaway), then Trivy fails the job on any HIGH/CRITICAL vulnerability in the
+      # resolved libraries, apart from .trivyignore(.yaml) entries.
+      - name: Gradle dependency scan
+        env:
+          PACKAGES_USER: ${{ github.actor }}
+          PACKAGES_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
+          TRIVY_IMAGE: ${{ inputs.trivy-image }}
+        run: |
+          ./gradlew -PGITHUB_USER="$PACKAGES_USER" -PGITHUB_TOKEN="$PACKAGES_TOKEN" --init-script .pth-checks/scripts/gradle-lock.init.gradle dependencies --write-locks -q
+          bash .pth-checks/scripts/dependency-scan.sh .
 
       # Coverage gate. Runs after the build and fails the job. On pull requests,
       # at least 80% of the changed lines must be covered (diff-cover against the

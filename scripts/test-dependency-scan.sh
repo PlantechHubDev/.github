@@ -125,6 +125,8 @@ if [ -z "$out" ]; then pass "unexpired_ids skips expired"; else fail "unexpired_
 mem_wait; scan "npm-vuln fails naming cross-spawn" 1 "cross-spawn" "$(fixture npm-vuln)"
 mem_wait; scan "pip-vuln fails naming PyJWT" 1 "PyJWT" "$(fixture pip-vuln)"
 mem_wait; scan "tf-misconfig fails naming AWS-0095" 1 "AWS-0095" "$(fixture tf-misconfig)"
+mem_wait; scan "gradle-vuln fails naming spring-webmvc" 1 "spring-webmvc" "$(fixture gradle-vuln)"
+mem_wait; scan "gradle-clean passes" 0 "" "$(fixture gradle-clean)"
 mem_wait; scan "npm-clean passes" 0 "" "$(fixture npm-clean)"
 scan "empty passes with nothing to scan" 0 "nothing to scan" "$(fixture empty)"
 

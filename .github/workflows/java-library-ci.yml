@@ -12,8 +12,10 @@
 #       PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
 #
 # Job test: fails if a committed *.gradle file declares mavenLocal(), then
-# Gradle clean build (tests included), reports, JUnit summary. Skipped on
-# Dependabot runs.
+# Gradle clean build (tests included), Gradle dependency scan (lockfiles
+# written for every configuration, Trivy fails on any HIGH/CRITICAL
+# vulnerability apart from .trivyignore entries), reports, JUnit summary.
+# Skipped on Dependabot runs.
 #
 # No version-check job: from v2.0.0, java-library-publish.yml computes each
 # release's version from the commits, so PRs no longer bump it by hand.
@@ -37,6 +39,10 @@ on:
         description: Tag of PlantechHubDev/.github whose scripts the Coverage step uses (coverage-ratchet.py). A reusable workflow cannot read its own ref, so the default is bumped in each release; callers normally leave it.
         type: string
         default: v2.4.0
+      trivy-image:
+        description: Pinned Trivy Docker image for the Gradle dependency scan.
+        type: string
+        default: aquasec/trivy:0.74.0
     secrets:
       PUBLISH_TOKEN:
         description: Reads com.plantechhub packages from GitHub Packages (Maven) during the Gradle build.
@@ -119,6 +125,18 @@ jobs:
           ref: ${{ inputs.checks-ref }}
           path: .pth-checks
           persist-credentials: false
+
+      # Dependency scan. Writes Gradle lockfiles for every configuration (the init script; never committed,
+      # the CI checkout is throwaway), then Trivy fails the job on any HIGH/CRITICAL vulnerability in the
+      # resolved libraries, apart from .trivyignore(.yaml) entries.
+      - name: Gradle dependency scan
+        env:
+          PACKAGES_USER: ${{ github.actor }}
+          PACKAGES_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
+          TRIVY_IMAGE: ${{ inputs.trivy-image }}
+        run: |
+          ./gradlew -PGITHUB_USER="$PACKAGES_USER" -PGITHUB_TOKEN="$PACKAGES_TOKEN" --init-script .pth-checks/scripts/gradle-lock.init.gradle dependencies --write-locks -q
+          bash .pth-checks/scripts/dependency-scan.sh .
 
       # Coverage gate. Runs after the build and fails the job. On pull requests,
       # at least 80% of the changed lines must be covered (diff-cover against the
