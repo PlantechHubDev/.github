@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# mutation-pr.sh <base-sha>
+# mutation-pr.sh <base-sha> [--only <class>]
+# mutation-pr.sh --list <base-sha>
 #
 # The PR-time PIT check (.github#32; pth-context platform-ops decision 0132), run by
 # mutation-pr.yml from the root of the caller's checkout, with this repo's scripts beside it
@@ -11,20 +12,50 @@
 # mutations were found (`mutation-survivors.py pit-result`). Surviving mutants never fail it;
 # they are counted in a notice and left to the nightly. A PR that changes no class to mutate
 # (docs, resources, tests named after no class, deletions) skips PIT and passes.
+#
+# Sharding (.github#82): `--list` prints `classes=<JSON array>`, the changed classes (the same
+# mapping, nested-class globs folded into their class) for mutation-pr.yml's pit matrix, and
+# runs nothing. `--only <class>` runs PIT on that one class and its nested classes; it MUST be
+# one of the listed classes (exit 2 otherwise), so a shard never checks more or less than its
+# share of the unsharded run. The pass rule is the same for a shard.
 # Env: PACKAGES_USER, PACKAGES_TOKEN (GitHub Packages for the Gradle build). Exit 2: usage.
 set -euo pipefail
 
-if [ $# -ne 1 ] || [ -z "$1" ]; then
-  echo "usage: mutation-pr.sh <base-sha>" >&2
+usage() {
+  echo "usage: mutation-pr.sh <base-sha> [--only <class>] | mutation-pr.sh --list <base-sha>" >&2
   exit 2
+}
+mode=run only=
+if [ "${1:-}" = --list ]; then
+  [ $# -eq 2 ] && [ -n "$2" ] || usage
+  mode=list base=$2
+elif [ $# -eq 1 ] && [ -n "$1" ]; then
+  base=$1
+elif [ $# -eq 3 ] && [ -n "$1" ] && [ "$2" = --only ] && [ -n "$3" ]; then
+  base=$1 only=$3
+else
+  usage
 fi
-base=$1
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
 git diff --name-only --diff-filter=d "$base...HEAD" > "$tmp/changed.txt"
 python3 "$here/mutation-survivors.py" targets --changed "$tmp/changed.txt" --root . > "$tmp/targets.out"
 targets=$(sed -n 's/^targets=//p' "$tmp/targets.out")
+# The classes behind the targets, in order: each class contributes "<class>" and "<class>$*".
+classes=$(printf '%s' "$targets" | tr ',' '\n' | grep -v '\$\*$' || true)
+
+if [ "$mode" = list ]; then
+  printf 'classes=%s\n' "$(printf '%s' "$classes" | python3 -c 'import json,sys; print(json.dumps([l for l in sys.stdin.read().splitlines() if l], separators=(",", ":")))')"
+  exit 0
+fi
+if [ -n "$only" ]; then
+  if ! printf '%s\n' "$classes" | grep -qxF -- "$only"; then
+    echo "::error::--only $only: not one of this PR's changed classes (${classes//$'\n'/, })." >&2
+    exit 2
+  fi
+  targets="$only,$only\$*"
+fi
 if [ -z "$targets" ]; then
   echo "No changed Java class to mutate (docs, resources, tests named after no class, or deletions only): skipping PIT."
   exit 0
