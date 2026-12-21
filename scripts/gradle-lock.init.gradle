@@ -1,1 +1,9 @@
+// Writes lockfiles for every configuration (dependency-scan.sh reads them). `dependencies --write-locks`
+// runs for the root project only, so a multi-module build would get no subproject lockfiles and pass
+// unchecked: fail closed until multi-module is supported.
 allprojects { dependencyLocking { lockAllConfigurations() } }
+gradle.projectsEvaluated { g ->
+    if (!g.rootProject.subprojects.isEmpty()) {
+        throw new GradleException('multi-module builds are not supported by the dependency scan yet')
+    }
+}

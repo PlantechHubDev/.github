@@ -38,7 +38,7 @@ on:
       checks-ref:
         description: Tag of PlantechHubDev/.github whose scripts the Coverage step uses (coverage-ratchet.py). A reusable workflow cannot read its own ref, so the default is bumped in each release; callers normally leave it.
         type: string
-        default: v2.4.0
+        default: v3.7.0
       trivy-image:
         description: Pinned Trivy Docker image for the Gradle dependency scan.
         type: string
@@ -136,6 +136,10 @@ jobs:
           TRIVY_IMAGE: ${{ inputs.trivy-image }}
         run: |
           ./gradlew -PGITHUB_USER="$PACKAGES_USER" -PGITHUB_TOKEN="$PACKAGES_TOKEN" --init-script .pth-checks/scripts/gradle-lock.init.gradle dependencies --write-locks -q
+          if [ ! -f gradle.lockfile ]; then
+            echo "::error::gradle.lockfile was not written at the repo root, so the dependency scan has nothing to check"
+            exit 1
+          fi
           bash .pth-checks/scripts/dependency-scan.sh .
 
       # Coverage gate. Runs after the build and fails the job. On pull requests,
