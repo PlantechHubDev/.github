@@ -80,4 +80,46 @@ has "9 names the cause"                "PIT or Gradle error (exit 1)"
 : > "$GRADLE_LOG"
 out=$(cd "$REPO" && bash "$CHECK" 2>&1); code=$?
 if [ "$code" = 2 ]; then pass "8 no base exits 2"; else fail "8 no base" "exit $code: $out"; fi
+
+# Sharding (.github#82): --list prints the changed classes as JSON for the pit matrix, and
+# --only runs PIT on one of them (the class and its nested classes, the same globs as above).
+# list <name> <want-line>: runs --list in $REPO; output in $out; PIT must never run.
+list() {
+  : > "$GRADLE_LOG"
+  out=$(cd "$REPO" && bash "$CHECK" --list "$BASE" 2>&1); code=$?
+  if [ "$code" = 0 ]; then pass "$1 exits 0"; else fail "$1" "exit $code: $out"; fi
+  if [[ $out == *"$2"* ]]; then pass "$1 prints $2"; else fail "$1" "output lacks '$2': $out"; fi
+  notcalled "$1 PIT not run"
+}
+# only <name> <want-exit> <mode> <class>: runs one shard in $REPO; output in $out.
+only() {
+  : > "$GRADLE_LOG"
+  out=$(cd "$REPO" && GRADLE_MODE=$3 PACKAGES_USER=u PACKAGES_TOKEN=x bash "$CHECK" "$BASE" --only "$4" 2>&1); code=$?
+  if [ "$code" = "$2" ]; then pass "$1"; else fail "$1" "exit $code want $2; output: $out"; fi
+}
+# 10. Two changed classes and a test mapped to one of them: each class listed once, in order.
+repo src/main/java/a/b/C.java src/main/java/a/b/D.java src/test/java/a/b/CTest.java
+list "10 list two classes" 'classes=["a.b.C","a.b.D"]'
+# 11. Nothing to mutate: an empty list, so the matrix job is skipped.
+repo README.md
+list "11 list empty" 'classes=[]'
+# 12. One shard: PIT on that class only, never the other changed class; survivors pass.
+repo src/main/java/a/b/C.java src/main/java/a/b/D.java
+only "12 shard D passes"               0 ok a.b.D
+called "12 targets only D"             '-PpitestTargetClasses=a.b.D,a.b.D$*'
+if grep -qF 'a.b.C' "$GRADLE_LOG"; then fail "12 C not targeted" "$(cat "$GRADLE_LOG")"; else pass "12 C not targeted"; fi
+has "12 reports survivors as notice"   "surviving mutants"
+# 13. A shard whose PIT cannot run fails, like the unsharded check.
+only "13 shard green-suite fails"      1 green a.b.C
+has "13 names the cause"               "tests fail under PIT without mutation"
+# 14. A class the PR did not change: usage error, PIT not run (a shard never widens the check).
+only "14 unchanged class exits 2"      2 ok a.b.Z
+notcalled "14 PIT not run"
+# 15. --only with no class: usage error.
+only "15 --only without class exits 2" 2 ok ""
+# 16. --list with a base git cannot resolve: fails, never an empty class list (the matrix would
+# be skipped and the check would pass without running PIT).
+out=$(cd "$REPO" && bash "$CHECK" --list 0000000000000000000000000000000000000000 2>&1); code=$?
+if [ "$code" != 0 ]; then pass "16 bad base fails"; else fail "16 bad base fails" "exit 0: $out"; fi
+if [[ $out == *"classes="* ]]; then fail "16 no class list" "$out"; else pass "16 no class list"; fi
 exit $status
