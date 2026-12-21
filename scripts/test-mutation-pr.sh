@@ -117,4 +117,9 @@ only "14 unchanged class exits 2"      2 ok a.b.Z
 notcalled "14 PIT not run"
 # 15. --only with no class: usage error.
 only "15 --only without class exits 2" 2 ok ""
+# 16. --list with a base git cannot resolve: fails, never an empty class list (the matrix would
+# be skipped and the check would pass without running PIT).
+out=$(cd "$REPO" && bash "$CHECK" --list 0000000000000000000000000000000000000000 2>&1); code=$?
+if [ "$code" != 0 ]; then pass "16 bad base fails"; else fail "16 bad base fails" "exit 0: $out"; fi
+if [[ $out == *"classes="* ]]; then fail "16 no class list" "$out"; else pass "16 no class list"; fi
 exit $status

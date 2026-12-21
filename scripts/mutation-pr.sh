@@ -46,7 +46,9 @@ targets=$(sed -n 's/^targets=//p' "$tmp/targets.out")
 classes=$(printf '%s' "$targets" | tr ',' '\n' | grep -v '\$\*$' || true)
 
 if [ "$mode" = list ]; then
-  printf 'classes=%s\n' "$(printf '%s' "$classes" | python3 -c 'import json,sys; print(json.dumps([l for l in sys.stdin.read().splitlines() if l], separators=(",", ":")))')"
+  # Assigned first, so a failing python3 fails the script (set -e) instead of printing "classes=".
+  json=$(printf '%s' "$classes" | python3 -c 'import json,sys; print(json.dumps([l for l in sys.stdin.read().splitlines() if l], separators=(",", ":")))')
+  printf 'classes=%s\n' "$json"
   exit 0
 fi
 if [ -n "$only" ]; then

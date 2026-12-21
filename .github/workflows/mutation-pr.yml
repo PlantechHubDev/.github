@@ -37,6 +37,9 @@
 # (`mutation-pr.sh <base> --only <class>`), each with its own `timeout-minutes`, its own runner
 # and its own report artifact. Same classes, tests and pass rule as one unsharded run; only the
 # time limit is per class. With no class to mutate the matrix is skipped and the check passes.
+# A caller that sets checks-ref MUST set v3.6.0 or later (older scripts have no --list; the
+# classes job then fails with that message). More than 256 changed classes (the matrix limit)
+# fails the classes job; split such a PR or leave it to the nightly.
 #
 # It is a separate workflow, not a job in java-service-ci.yml, so java libraries (which call
 # java-library-ci.yml) use the same check, and adopting it moves no other pin.
@@ -51,11 +54,11 @@ on:
         type: string
         default: '17'
       checks-ref:
-        description: Tag of PlantechHubDev/.github whose scripts this run uses (mutation-pr.sh, mutation-survivors.py). A reusable workflow cannot read its own ref, so the default is bumped in each release; callers normally leave it.
+        description: Tag of PlantechHubDev/.github whose scripts this run uses (mutation-pr.sh, mutation-survivors.py). A reusable workflow cannot read its own ref, so the default is bumped in each release; callers leave it unset; a caller that pins it MUST pin v3.6.0 or later with this version, because older scripts have no --list.
         type: string
         default: v3.6.0
       timeout-minutes:
-        description: Minutes before one pit shard (one changed class) is cancelled. Leave the default; a repo raises it only when one class alone runs longer, such as a core class that nearly every test covers (calc-service's TaxService, issue 82).
+        description: Minutes before one pit shard (one changed class) is cancelled. Leave the default; a repo raises it only when one class alone runs longer, such as a core class that nearly every test covers (issue 82).
         type: number
         default: 30
     secrets:
@@ -109,10 +112,28 @@ jobs:
 
       - name: List the changed classes
         id: list
+        shell: bash
         env:
           BASE: ${{ steps.base.outputs.sha }}
+          CHECKS_REF: ${{ inputs.checks-ref }}
         run: |
-          bash .pth-checks/scripts/mutation-pr.sh --list "$BASE" | tee -a "$GITHUB_OUTPUT"
+          set -euo pipefail
+          if ! line=$(bash .pth-checks/scripts/mutation-pr.sh --list "$BASE"); then
+            echo "::error::mutation-pr.sh --list failed. checks-ref $CHECKS_REF must be v3.6.0 or later (older scripts have no --list); drop checks-ref from the caller or set it to this workflow's tag."
+            exit 1
+          fi
+          echo "$line"
+          if ! printf '%s\n' "$line" | grep -qE '^classes=\[.*\]$'; then
+            echo "::error::mutation-pr.sh --list printed no class list: $line"
+            exit 1
+          fi
+          # GitHub runs at most 256 jobs from one matrix; a wider PR fails here, loudly, not in the matrix.
+          count=$(printf '%s' "${line#classes=}" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
+          if [ "$count" -gt 256 ]; then
+            echo "::error::$count changed classes: more than the 256 shards one matrix can run. Split the PR, or let the nightly check it (a repo's first PR)."
+            exit 1
+          fi
+          echo "$line" >> "$GITHUB_OUTPUT"
 
   pit:
     needs: classes
