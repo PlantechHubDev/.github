@@ -29,6 +29,14 @@ lint() {
   elif [ "$want" = 1 ] && ! grep -q '^::error' <<<"$out"; then fail "$name" "no ::error line: $out"
   else pass "$name"; fi
 }
+# fixture <name>: copy a fixture into a temp dir under the real file names (committed as *.fixture so the
+# repo's own scan does not parse them); prints the directory.
+fixture() {
+  local d=$TMP/fx-$1 f
+  mkdir -p "$d"
+  for f in "$FX/$1/"*; do cp "$f" "$d/$(basename "${f%.fixture}")"; done
+  echo "$d"
+}
 # wait for free memory >= 30% before starting Trivy (laptop guard; skipped where memory_pressure is absent)
 mem_wait() {
   command -v memory_pressure >/dev/null || return 0
@@ -64,27 +72,63 @@ sed 's/2027-01-20/2027-06-01/' "$TMP/ok.yaml" > "$TMP/far.yaml"
 lint "lint yaml: expired_at over 90 days fails" 1 "$TMP/far.yaml"
 sed '/expired_at/d' "$TMP/ok.yaml" > "$TMP/noexp.yaml"
 lint "lint yaml: missing expired_at fails" 1 "$TMP/noexp.yaml"
+cat > "$TMP/reorder.yaml" <<'YAML'
+misconfigurations:
+  - statement: by design
+    id: AVD-AWS-0095
+    paths:
+      - "main.tf"
+YAML
+lint "lint yaml: id not first key, no expired_at, fails" 1 "$TMP/reorder.yaml"
+cat > "$TMP/reorder2.yaml" <<'YAML'
+vulnerabilities:
+  - id: CVE-2025-11111
+    expired_at: 2027-01-20
+  - statement: no id and a stray date
+    expired_at: 2027-01-20
+YAML
+lint "lint yaml: entry without readable id fails" 1 "$TMP/reorder2.yaml"
+cat > "$TMP/reorder3.yaml" <<'YAML'
+vulnerabilities:
+  - id: CVE-2025-11111
+    statement: first
+    paths:
+      - "a"
+  - statement: second
+    expired_at: 2027-01-20
+    id: CVE-2025-22222
+YAML
+lint "lint yaml: expired_at after id of the previous entry does not leak" 1 "$TMP/reorder3.yaml"
+cat > "$TMP/reorder4.yaml" <<'YAML'
+vulnerabilities:
+  - statement: ok
+    id: CVE-2025-22222
+    expired_at: 2027-01-20
+    paths:
+      - "a"
+YAML
+lint "lint yaml: reordered keys with expiry pass" 0 "$TMP/reorder4.yaml"
 out=$(bash "$HERE/vuln-gate.sh" unexpired_ids "$TMP/lint_trailing_comment_crlf" 2026-12-21 2>&1 | tr '\n' ' ')
 if [ "$out" = "CVE-2025-11111 GHSA-abcd-efgh-ijkl " ]; then pass "unexpired_ids lists IDs"; else fail "unexpired_ids lists IDs" "got '$out'"; fi
 out=$(bash "$HERE/vuln-gate.sh" unexpired_ids "$TMP/expired-lint" 2026-12-21 2>&1)
 if [ -z "$out" ]; then pass "unexpired_ids skips expired"; else fail "unexpired_ids skips expired" "got '$out'"; fi
 
 # --- scans (Docker)
-mem_wait; scan "npm-vuln fails naming cross-spawn" 1 "cross-spawn" "$FX/npm-vuln"
-mem_wait; scan "pip-vuln fails naming PyJWT" 1 "PyJWT" "$FX/pip-vuln"
-mem_wait; scan "tf-misconfig fails naming AWS-0095" 1 "AWS-0095" "$FX/tf-misconfig"
-mem_wait; scan "npm-clean passes" 0 "" "$FX/npm-clean"
-scan "empty passes with nothing to scan" 0 "nothing to scan" "$FX/empty"
+mem_wait; scan "npm-vuln fails naming cross-spawn" 1 "cross-spawn" "$(fixture npm-vuln)"
+mem_wait; scan "pip-vuln fails naming PyJWT" 1 "PyJWT" "$(fixture pip-vuln)"
+mem_wait; scan "tf-misconfig fails naming AWS-0095" 1 "AWS-0095" "$(fixture tf-misconfig)"
+mem_wait; scan "npm-clean passes" 0 "" "$(fixture npm-clean)"
+scan "empty passes with nothing to scan" 0 "nothing to scan" "$(fixture empty)"
 
 # ignored / expired: npm-vuln plus a .trivyignore generated now, listing every CVE Trivy reports
 mem_wait
-mkdir "$TMP/ids"; cp "$FX/npm-vuln/"* "$TMP/ids/"
+mkdir "$TMP/ids"; cp "$(fixture npm-vuln)/"* "$TMP/ids/"
 IDS=$(docker run --rm -v "$TMP/ids:/repo:ro" "$TRIVY_IMAGE" fs --scanners vuln --include-dev-deps \
   --severity HIGH,CRITICAL --format json --quiet /repo 2>/dev/null \
   | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print("\n".join(sorted({v["VulnerabilityID"] for r in d.get("Results",[]) for v in r.get("Vulnerabilities") or []})))')
 if [ -z "$IDS" ]; then fail "ignored/expired setup" "no ids from trivy for npm-vuln"; else
   for kind in ignored expired; do
-    mkdir "$TMP/$kind"; cp "$FX/npm-vuln/"* "$TMP/$kind/"
+    mkdir "$TMP/$kind"; cp "$(fixture npm-vuln)/"* "$TMP/$kind/"
     if [ "$kind" = ignored ]; then exp=$(python3 -I -c 'import datetime as d; print(d.date.today()+d.timedelta(30))')
     else exp=$(python3 -I -c 'import datetime as d; print(d.date.today()-d.timedelta(1))'); fi
     while read -r id; do echo "$id exp:$exp"; done <<<"$IDS" > "$TMP/$kind/.trivyignore"

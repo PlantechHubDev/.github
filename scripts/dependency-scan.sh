@@ -5,7 +5,6 @@
 # Exit: 0 clean (or nothing to scan), 1 findings, 2 tool error (Docker missing, Trivy crash, bad output).
 # Env: TRIVY_IMAGE overrides the pinned image (tests and CI use the same pin);
 #      TRIVY_CACHE_DIR is a host directory for Trivy's DB cache (default ~/.cache/pth-trivy).
-#      DEPENDENCY_SCAN_SKIP_DIRS adds comma-separated directories (relative to <dir>) to the skipped set.
 # Exceptions: .trivyignore.yaml if present, else .trivyignore, in <dir>; entries expire (see vuln-gate.sh).
 set -uo pipefail
 
@@ -21,7 +20,6 @@ trap 'rm -rf "$OUT"' EXIT
 mkdir -p "$CACHE" 2>/dev/null || CACHE=$OUT/cache
 
 SKIP=.worktrees,node_modules,.terraform,.pth-checks
-[ -z "${DEPENDENCY_SCAN_SKIP_DIRS:-}" ] || SKIP=$SKIP,$DEPENDENCY_SCAN_SKIP_DIRS
 
 ignore=()
 if [ -f "$DIR/.trivyignore.yaml" ]; then ignore=(--ignorefile /repo/.trivyignore.yaml)

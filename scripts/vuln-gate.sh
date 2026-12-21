@@ -27,14 +27,28 @@ except OSError as e:
     print(f"::error::cannot read {path}: {e}"); sys.exit(1)
 entries = []  # (lineno, id, expiry-or-None)
 if path.endswith((".yaml", ".yml")):
-    cur = None
+    # An entry is any list item at the section's list indent (nested lists such as paths are deeper).
+    # Keys are read at the entry's key indent, so key order does not matter and nothing leaks across entries.
+    cur, dash_indent, key_indent = None, None, None
     for n, raw in enumerate(lines, 1):
-        s = raw.split(" #")[0].strip()
-        m = re.match(r"-\s+id:\s*['\"]?([^'\"\s]+)", s)
-        if m:
-            cur = [n, m.group(1), None]; entries.append(cur); continue
-        m = re.match(r"expired_at:\s*['\"]?(\d{4}-\d{2}-\d{2})", s)
-        if m and cur: cur[2] = m.group(1)
+        s = raw.split(" #")[0].rstrip()
+        if not s.strip(): continue
+        indent = len(s) - len(s.lstrip())
+        if indent == 0:                      # a top-level key such as `vulnerabilities:`
+            cur, dash_indent = None, None
+            continue
+        m = re.match(r"(\s*)-\s+(.*)$", s)
+        if m and (dash_indent is None or indent == dash_indent):
+            dash_indent = indent
+            key_indent = len(s) - len(m.group(2))
+            cur = [n, None, None]; entries.append(cur)
+            s = " " * key_indent + m.group(2)   # the first key sits on the dash line
+            indent = key_indent
+        if cur is None or indent != key_indent: continue
+        m = re.match(r"\s*id:\s*['\"]?([^'\"\s]+)", s)
+        if m: cur[1] = m.group(1); continue
+        m = re.match(r"\s*expired_at:\s*['\"]?(\d{4}-\d{2}-\d{2})", s)
+        if m: cur[2] = m.group(1)
 else:
     for n, raw in enumerate(lines, 1):
         s = raw.strip()
@@ -48,6 +62,10 @@ else:
         entries.append([n, parts[0], exp])
 bad = 0
 for n, eid, exp in entries:
+    if eid is None:
+        if mode == "lint":
+            print(f"::error file={path},line={n}::entry has no readable id; cannot check its expiry"); bad += 1
+        continue
     try:
         d = datetime.date.fromisoformat(exp) if exp else None
     except ValueError:

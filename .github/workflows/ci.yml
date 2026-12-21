@@ -18,7 +18,6 @@ jobs:
     uses: ./.github/workflows/checks.yml
     with:
       checks-ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      dependency-scan-skip-dirs: scripts/fixtures/dependency-scan
 
   lint:
     runs-on: ubuntu-latest

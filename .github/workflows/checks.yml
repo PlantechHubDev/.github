@@ -42,10 +42,6 @@ on:
         description: Trivy container image for dependency-scan, pinned to an exact tag.
         type: string
         default: aquasec/trivy:0.74.0
-      dependency-scan-skip-dirs:
-        description: Extra comma-separated directories (relative to the repo root) dependency-scan skips, for fixtures that are vulnerable on purpose.
-        type: string
-        default: ''
 
 permissions:
   contents: read
@@ -120,7 +116,6 @@ jobs:
       - name: Scan lockfiles and Terraform with Trivy
         env:
           TRIVY_IMAGE: ${{ inputs.trivy-image }}
-          DEPENDENCY_SCAN_SKIP_DIRS: ${{ inputs.dependency-scan-skip-dirs }}
         run: bash .pth-checks/scripts/dependency-scan.sh "$GITHUB_WORKSPACE"
 
   commit-lint:
