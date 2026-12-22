@@ -24,7 +24,7 @@ export PTH_PT_DIR=$T/runner/platform-tests PTH_DEMO_DIR=$T/runner/demo PTH_DOCKE
 export NPM_ENV_LOG=$T/npm-env.log
 RUNNER_ENV="PTH_ECS_CLUSTER PTH_ECS_SERVICE_TEMPLATE PTH_AWS_PROFILE PTH_STACK_LIB PT_REF PTH_PT_DIR PTH_DEMO_DIR PTH_DOCKER_HOST"
 G() { git -c commit.gpgsign=false -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@example.invalid "$@"; }
-G init -q "$T/pt-origin" && G -C "$T/pt-origin" commit -q --allow-empty -m one
+G init -q -b master "$T/pt-origin" && G -C "$T/pt-origin" commit -q --allow-empty -m one
 PTSHA=$(git -C "$T/pt-origin" rev-parse HEAD)
 mkdir -p "$T/runner" && G clone -q "$T/pt-origin" "$PTH_PT_DIR"
 
@@ -107,6 +107,9 @@ empty "queue entry gone: no aws call (SSO not touched)" "$AWS_LOG"
 empty "queue entry gone: no pt-ref call" "$PT_LOG"
 empty "queue entry gone: no stack taken" "$STACK_LOG"
 empty "queue entry gone: no npm call" "$NPM_LOG"
+# .github#87 option B: still exit 5 (red, no gate change), and it says plainly nothing needs doing.
+has "queue entry gone: a notice says there is nothing to do" "::notice::queue entry gone: nothing to do; GitHub ignores this run's result"
+logs "queue entry gone: the summary says it was not a failure of the change" "$GITHUB_STEP_SUMMARY" "skipped: entry gone (not a failure of the change)"
 logs "queue entry gone: summary says so" "$GITHUB_STEP_SUMMARY" "queue entry gone"
 FAKE_REF_EXIT=1 FAKE_REF_ERR="gh: Bad credentials (HTTP 401)" run "queue branch lookup error exits 2" 2 $SVC "$Q" "$QSHA"
 has "queue branch lookup error: passes gh's reason on" "Bad credentials"
@@ -776,5 +779,46 @@ if [ "$r" = "[unset]" ]; then pass "fd scan: none free from 63 to 10 leaves PTH_
 fds=""; for i in $(seq 40 63); do fds="$fds $i>&2"; done
 r=$(eval "bash -c \". '$HERE/gh-fresh.sh'; gh_alloc_mask_fd_scan; echo \\\"[\\\${PTH_MASK_FD-unset}]\\\"\" $fds" 2>&1)
 if [ "$r" = "[39]" ]; then pass "fd scan: takes the highest free fd (39 with 40-63 busy)"; else fail "fd scan: takes the highest free fd" "$r"; fi
+
+
+# --- .github#88: a paired platform-tests PR is tested merged onto current master.
+# Branches off $PTSHA in the platform-tests "origin", then master moves on.
+VT=$PTH_PT_DIR/.worktrees/verify-1
+G -C "$T/pt-origin" checkout -q -b paired-behind "$PTSHA"; echo a > "$T/pt-origin/a.txt"; G -C "$T/pt-origin" add a.txt; G -C "$T/pt-origin" commit -q -m "paired change"
+P_BEHIND=$(git -C "$T/pt-origin" rev-parse HEAD)
+G -C "$T/pt-origin" checkout -q -b paired-conflict "$PTSHA"; echo mine > "$T/pt-origin/c.txt"; G -C "$T/pt-origin" add c.txt; G -C "$T/pt-origin" commit -q -m "paired edits c"
+P_CONFLICT=$(git -C "$T/pt-origin" rev-parse HEAD)
+G -C "$T/pt-origin" checkout -q master; echo b > "$T/pt-origin/b.txt"; echo theirs > "$T/pt-origin/c.txt"; G -C "$T/pt-origin" add b.txt c.txt; G -C "$T/pt-origin" commit -q -m "master moves on"
+MASTER2=$(git -C "$T/pt-origin" rev-parse HEAD)
+G -C "$T/pt-origin" checkout -q -b paired-current "$MASTER2"; echo d > "$T/pt-origin/d.txt"; G -C "$T/pt-origin" add d.txt; G -C "$T/pt-origin" commit -q -m "paired, up to date"
+P_CURRENT=$(git -C "$T/pt-origin" rev-parse HEAD); G -C "$T/pt-origin" checkout -q master
+
+PT_OUT="$P_BEHIND platform-tests#9 via example-service#1" run "pairedBehindMaster: exits 0" 0 $SVC "$Q" "$QSHA"
+same "pairedBehindMaster: the run's HEAD has the paired head and master as parents" "$(git -C "$VT" rev-list --parents -n1 HEAD | cut -d' ' -f2-)" "$P_BEHIND $MASTER2"
+logs "pairedBehindMaster: the summary says it merged onto master" "$GITHUB_STEP_SUMMARY" "merged onto master $MASTER2"
+PT_OUT="$P_CURRENT platform-tests#9 via example-service#1" run "pairedUpToDate: exits 0" 0 $SVC "$Q" "$QSHA"
+same "pairedUpToDate: the run's HEAD is the paired head" "$(git -C "$VT" rev-parse HEAD)" "$P_CURRENT"
+nologs "pairedUpToDate: no merge in the summary" "$GITHUB_STEP_SUMMARY" "merged onto master"
+PT_OUT="$P_CONFLICT platform-tests#9 via example-service#1" run "pairedConflicts: exits 3" 3 $SVC "$Q" "$QSHA"
+has "pairedConflicts: says to update the branch" "conflicts with master: update the branch"
+logs "pairedConflicts: stack released" "$STACK_LOG" "released"
+nologs "pairedConflicts: no npm ci" "$NPM_LOG" "ci --no-audit"
+PT_OUT="$MASTER2 master" run "masterSource: exits 0" 0 $SVC "$Q" "$QSHA"
+same "masterSource: the run's HEAD is the pt-ref commit" "$(git -C "$VT" rev-parse HEAD)" "$MASTER2"
+# A merge left in progress in the reused worktree (a cancelled run) is cleared by the next run.
+git -C "$VT" checkout -q --detach "$P_CONFLICT"; git -C "$VT" -c user.name=t -c user.email=t@example.invalid merge -q --no-edit "$MASTER2" >/dev/null 2>&1
+same "staleMergeInWorktree: setup leaves a merge in progress" "$(test -e "$(git -C "$VT" rev-parse --git-dir)/MERGE_HEAD" && echo yes)" yes
+PT_OUT="$P_BEHIND platform-tests#9 via example-service#1" run "staleMergeInWorktree: the next run exits 0" 0 $SVC "$Q" "$QSHA"
+same "staleMergeInWorktree: HEAD is the fresh merge" "$(git -C "$VT" rev-list --parents -n1 HEAD | cut -d' ' -f2-)" "$P_BEHIND $MASTER2"
+
+# Review round 1: a merge that fails for a reason other than a conflict is a setup error (2), not
+# the author's branch (3); and a run that hits the limit still names the merged commit in the summary.
+G init -q -b orphan "$T/pt-unrelated"; G -C "$T/pt-unrelated" commit -q --allow-empty -m unrelated
+G -C "$T/pt-origin" fetch -q "$T/pt-unrelated" orphan:unrelated
+P_UNRELATED=$(git -C "$T/pt-origin" rev-parse unrelated)
+PT_OUT="$P_UNRELATED platform-tests#9 via example-service#1" run "pairedUnrelatedHistory: a non-conflict merge failure exits 2" 2 $SVC "$Q" "$QSHA"
+if [[ $out == *"conflicts with master"* ]]; then fail "pairedUnrelatedHistory: not blamed on the branch" "says conflict: $out"; else pass "pairedUnrelatedHistory: not blamed on the branch"; fi
+PT_OUT="$P_BEHIND platform-tests#9 via example-service#1" PTH_SIM_RUN_LIMIT_SECONDS=2 FAKE_TEST_SLEEP=30 run "pairedRunLimit: exits 6" 6 $SVC "$Q" "$QSHA"
+logs "pairedRunLimit: the summary still says it merged onto master" "$GITHUB_STEP_SUMMARY" "merged onto master $MASTER2"
 
 exit $status
