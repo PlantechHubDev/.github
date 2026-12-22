@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Fake gh for test-vuln-gate.sh. Logs argv (one line) to $GH_LOG.
+#   api --paginate repos/<repo>/dependabot/alerts?...  prints each file in $FAKE_ALERTS (space-separated
+#       paths, one JSON array page each, as gh --paginate does without --slurp); without --paginate only
+#       the first. FAKE_GH_403=1: the 403 GitHub returns when Dependabot alerts are off (exit 1).
+echo "$*" >> "${GH_LOG:-/dev/null}"
+paginate=""
+if [ "${1-}" = api ] && [ "${2-}" = --paginate ]; then paginate=1; set -- api "${@:3}"; fi
+case "${1-} ${2-}" in
+  "api repos/"*/dependabot/alerts*)
+    if [ -n "${FAKE_GH_403:-}" ]; then
+      echo "gh: Dependabot alerts are disabled for this repository. (HTTP 403)" >&2; exit 1
+    fi
+    for f in ${FAKE_ALERTS-}; do cat "$f"; [ -n "$paginate" ] || break; done ;;
+  *) echo "fake gh: unexpected call: $*" >&2; exit 99 ;;
+esac

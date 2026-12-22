@@ -1,0 +1,24 @@
+[
+  {
+    "number": 31,
+    "state": "open",
+    "security_advisory": {
+      "ghsa_id": "GHSA-mmmm-nnnn-pppp",
+      "cve_id": null,
+      "severity": "high"
+    },
+    "security_vulnerability": {
+      "first_patched_version": {
+        "identifier": "4.17.21"
+      }
+    },
+    "dependency": {
+      "manifest_path": "package-lock.json",
+      "package": {
+        "ecosystem": "npm",
+        "name": "lodash"
+      },
+      "scope": "runtime"
+    }
+  }
+]

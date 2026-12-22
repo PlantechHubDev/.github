@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Fake docker for test-dependency-scan-summary.sh: `docker run ... -v <host>:/out ...` copies
+# $FAKE_TRIVY_REPORT (when set) to <host>/report.json and exits $FAKE_TRIVY_EXIT (default 0).
+# Logs argv to $DOCKER_LOG.
+echo "$*" >> "${DOCKER_LOG:-/dev/null}"
+[ "${1-}" = run ] || { echo "fake docker: unexpected call: $*" >&2; exit 99; }
+prev='' out=''
+for a in "$@"; do
+  if [ "$prev" = -v ] && [[ $a == *:/out ]]; then out=${a%:/out}; fi
+  prev=$a
+done
+[ -n "$out" ] || { echo "fake docker: no /out mount" >&2; exit 99; }
+[ -z "${FAKE_TRIVY_REPORT:-}" ] || cp "$FAKE_TRIVY_REPORT" "$out/report.json"
+exit "${FAKE_TRIVY_EXIT:-0}"

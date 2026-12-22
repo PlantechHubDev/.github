@@ -3,3 +3,15 @@
 self-hosted-runner:
   labels:
     - pth-test
+# actionlint 1.7.12 (the latest release, 2026-03-30) does not know the `vulnerability-alerts`
+# permission, though GitHub documents it: "vulnerability-alerts: read permits an action to list
+# Dependabot alerts" (workflow syntax, permissions table, read 2026-12-21; rhysd/actionlint#666, #713
+# open). Ignore exactly that message, in exactly the two files that grant it. Drop this when a release
+# knows the key.
+paths:
+  .github/workflows/checks.yml:
+    ignore:
+      - 'unknown permission scope "vulnerability-alerts"\.'
+  .github/workflows/ci.yml:
+    ignore:
+      - 'unknown permission scope "vulnerability-alerts"\.'
