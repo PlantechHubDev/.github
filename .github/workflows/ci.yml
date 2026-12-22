@@ -16,6 +16,10 @@ permissions:
 jobs:
   checks:
     uses: ./.github/workflows/checks.yml
+    # A called job can't get more than its caller grants: dependency-scan lists Dependabot alerts.
+    permissions:
+      contents: read
+      vulnerability-alerts: read
     with:
       checks-ref: ${{ github.event.pull_request.head.sha || github.sha }}
 

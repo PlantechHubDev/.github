@@ -1,0 +1,24 @@
+[
+  {
+    "number": 21,
+    "state": "open",
+    "security_advisory": {
+      "ghsa_id": "GHSA-aaaa-bbbb-cccc",
+      "cve_id": "CVE-2026-100001",
+      "severity": "critical"
+    },
+    "security_vulnerability": {
+      "first_patched_version": {
+        "identifier": "9.9.9"
+      }
+    },
+    "dependency": {
+      "manifest_path": "gradle.lockfile",
+      "package": {
+        "ecosystem": "maven",
+        "name": "log4j-core"
+      },
+      "scope": "runtime"
+    }
+  }
+]
