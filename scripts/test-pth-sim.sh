@@ -13,6 +13,8 @@ export AWS_LOG=$T/aws.log GH_LOG=$T/gh.log PT_LOG=$T/pt.log NPM_LOG=$T/npm.log S
 export PT_REF=$BIN/pt-ref PTH_STACK_LIB=$BIN/pth-stack GITHUB_STEP_SUMMARY=$T/summary.md
 unset FAKE_DOWN_SLEEP PTH_SIM_RUN_LIMIT_SECONDS FAKE_STACK_LEASE_AFTER_WAIT FAKE_STACK_WAIT FAKE_SSO FAKE_SSO_FROM FAKE_URI FAKE_TAGS FAKE_GH_EXIT FAKE_DEPLOYED_2 FAKE_TEST_EXIT FAKE_TEST_SLEEP FAKE_UP_EXIT FAKE_UP_MCP_EXIT FAKE_MCP_EXIT FAKE_MCP_SLEEP FAKE_TEST_TOUCH FAKE_CI_EXIT FAKE_STACK_BUSY FAKE_STACK_REFUSE PT_EXIT PT_ERR
 unset PTH_STACK PTH_STACK_LOCK DEV PTH_PORTAL_IMAGE PTH_PORTAL_BUILD PTH_ECS_SERVICE PTH_PORTAL_REF
+unset FAKE_ECR_FAIL FAKE_FETCH_FAIL
+export PTH_SIM_RETRY_SECONDS=0 FAKE_STATE=$T/fake-state; mkdir -p "$FAKE_STATE"
 unset FAKE_NO_TASKS FAKE_DESIRED FAKE_DESCRIBE_FAIL FAKE_SERVICE_MISSING FAKE_MASTER FAKE_TAG_FAIL PTH_MCP FAKE_SERVICE
 
 # The runner env (set in the pth-test runner's environment; placeholders here). PTH_PT_DIR is a
@@ -52,6 +54,7 @@ logs()   { if grep -qF -- "$3" "$2"; then pass "$1"; else fail "$1" "$(basename 
 nologs() { if grep -qF -- "$3" "$2"; then fail "$1" "$(basename "$2") has '$3'"; else pass "$1"; fi; }
 empty()  { if [ -s "$2" ]; then fail "$1" "$(basename "$2") not empty: $(cat "$2")"; else pass "$1"; fi; }
 last()   { local l; l=$(printf '%s\n' "$out" | tail -n 1); if [ "$l" = "$2" ]; then pass "$1"; else fail "$1" "last line '$l' want '$2'"; fi; }
+same() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1" "got '$2' want '$3'"; fi; }
 
 # --- usage (64)
 run "usage: empty digest exits 64" 64 $SVC "" "$QSHA"
@@ -184,6 +187,29 @@ FAKE_QUEUE=sha256:$(printf 'f%.0s' $(seq 64)) run "queue digest not in this serv
 has "queue digest unknown: names the service" "not an image in $SVC"
 last "queue digest unknown: RESULT 2 is the last line" "RESULT 2"
 empty "queue digest unknown: no npm call" "$NPM_LOG"
+same "queue digest unknown: an image that is not there is not retried" "$(grep -c "imageDigest=$Q" "$AWS_LOG")" 1
+if [[ $out == *retrying* ]]; then fail "queue digest unknown: no retry, no wait" "output has a retry line: $out"; else pass "queue digest unknown: no retry, no wait"; fi
+has "queue digest unknown: keeps the AWS error text" "ImageNotFoundException"
+# .github#87: one retry of the ECR digest lookup and of the platform-tests fetch.
+rm -f "$FAKE_STATE"/*.count
+FAKE_ECR_FAIL=1 run "ECR lookup fails once, then works: exits 0" 0 $SVC "$Q" "$QSHA"
+has "ECR retry: says it retries" "retrying in 0s"
+same "ECR retry: two lookups" "$(grep -c "imageDigest=$Q" "$AWS_LOG")" 2
+rm -f "$FAKE_STATE"/*.count
+FAKE_ECR_FAIL=2 run "ECR lookup fails twice exits 2" 2 $SVC "$Q" "$QSHA"
+has "ECR fails twice: keeps the AWS error text" "ThrottlingException"
+empty "ECR fails twice: no npm call" "$NPM_LOG"
+FAKE_ECR_FAIL=sso run "ECR lookup with an expired SSO token exits 4, no retry" 4 $SVC "$Q" "$QSHA"
+same "ECR SSO: one lookup" "$(grep -c "imageDigest=$Q" "$AWS_LOG")" 1
+rm -f "$FAKE_STATE"/*.count
+FAKE_FETCH_FAIL=1 run "platform-tests fetch fails once, then works: exits 0" 0 $SVC "$Q" "$QSHA"
+has "fetch retry: says it retries" "retrying in 0s"
+rm -f "$FAKE_STATE"/*.count
+FAKE_FETCH_FAIL=2 run "platform-tests fetch fails twice exits 2 (the run did not start)" 2 $SVC "$Q" "$QSHA"
+has "fetch fails twice: keeps the git error text" "Connection reset by peer"
+has "fetch fails twice: says the retry failed too" "platform-tests fetch failed again"
+logs "fetch fails twice: stack released" "$STACK_LOG" "released"
+rm -f "$FAKE_STATE"/*.count
 FAKE_DEPLOYED_2=sha256:$(printf 'e%.0s' $(seq 64)) run "prod mid-deploy (two digests) exits 2" 2 $SVC "$Q" "$QSHA"
 has "mid-deploy: says so" "different digests"
 FAKE_TAGS="master" run "deployed digest without sha- tag exits 2" 2 $SVC "$Q" "$QSHA"
@@ -363,7 +389,6 @@ done
 
 # --- env:up per service (infrastructure-live#160). upline: the env:up argv from NPM_LOG.
 upline() { sed -n 's/^.* | \(run env:up.*\)$/\1/p' "$NPM_LOG"; }
-same() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1" "got '$2' want '$3'"; fi; }
 # The running services: env:up argv and environment exactly as before (no MCP mode, no first release).
 for s in ai-scenario-builder-service calc-service client-service integration-service orchestration-service setting-service; do
   FAKE_SERVICE=$s GITHUB_REPOSITORY=PlantechHubDev/$s run "unchanged $s: exits 0" 0 $s "$Q" "$QSHA"

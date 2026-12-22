@@ -8,5 +8,11 @@ if [ -n "${GIT_ENV_LOG:-}" ]; then
     echo "$k=${!k-}" >> "$GIT_ENV_LOG"; echo "$v=${!v-}" >> "$GIT_ENV_LOG"
   done
 fi
+# FAKE_FETCH_FAIL=<n>: the first <n> `git ... fetch` calls fail like a dropped connection (exit 128).
+# Count kept in $FAKE_STATE.
+if [ -n "${FAKE_FETCH_FAIL:-}" ] && [[ " $* " == *" fetch "* ]]; then
+  c="${FAKE_STATE:?}/fetch.count"; k=$(( $(cat "$c" 2>/dev/null || echo 0) + 1 )); echo "$k" > "$c"
+  if [ "$k" -le "$FAKE_FETCH_FAIL" ]; then echo "fatal: unable to access 'https://github.com/PlantechHubDev/platform-tests/': Recv failure: Connection reset by peer" >&2; exit 128; fi
+fi
 self=$(cd "$(dirname "$0")" && pwd)
 PATH=${PATH//"$self:"/} exec git "$@"

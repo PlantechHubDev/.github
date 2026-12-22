@@ -19,6 +19,13 @@
 #                             unset: ImageNotFoundException, as for any tag
 #   FAKE_TAG_FAIL=1|sso       an ecr imageTag lookup fails: AccessDenied (exit 254) or an expired SSO token (exit 255)
 echo "$* [profile ${AWS_PROFILE:-}] [key ${AWS_ACCESS_KEY_ID:-}] [config ${AWS_CONFIG_FILE:-}]" >> "${AWS_LOG:-/dev/null}"
+# FAKE_ECR_FAIL=<n>|sso: the first <n> `ecr describe-images ... imageDigest=` calls fail with a throttling
+# error (exit 254), or every one fails with an expired SSO token (sso). Count kept in $FAKE_STATE.
+if [ -n "${FAKE_ECR_FAIL:-}" ] && [ "$1 $2" = "ecr describe-images" ] && [[ " $* " == *" imageDigest="* ]]; then
+  if [ "$FAKE_ECR_FAIL" = sso ]; then echo "Error when retrieving token from sso: Token has expired and refresh failed" >&2; exit 255; fi
+  c="${FAKE_STATE:?}/ecr.count"; k=$(( $(cat "$c" 2>/dev/null || echo 0) + 1 )); echo "$k" > "$c"
+  if [ "$k" -le "$FAKE_ECR_FAIL" ]; then echo "An error occurred (ThrottlingException) when calling the DescribeImages operation: Rate exceeded" >&2; exit 254; fi
+fi
 # FAKE_SSO_FROM=sts|sts-missing: the session expires (or vanishes) from the first `sts` call on,
 # standing in for an SSO session that ran out while the run waited for a stack.
 case "${FAKE_SSO_FROM:-} $1" in
