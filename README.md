@@ -273,4 +273,6 @@ The runner runs queue jobs only while it is online: a runner that is offline or 
 3. Adopt the tag one repo at a time, starting with platform-tests, by a PR in that repo that changes all three pins together: the `uses: ...checks.yml@vX.Y.Z` line, `checks-ref: vX.Y.Z`, and `rev: vX.Y.Z` in `.pre-commit-config.yaml`. Then run `pre-commit install` again in each clone if the hook types changed.
 4. Never move or delete a published tag; callers pin it.
 
+**v3.6.2 includes v4.0.0; adopt v4.0.1 instead.** v3.6.2 was tagged on a commit that already contains v4.0.0, so it carries v4.0.0's breaking changes (the `checks` job's `vulnerability-alerts: read` and Dependabot alerts on; the image workflow's scan reads) under a 3.x number. v4.0.1 has the same pth-sim changes as v3.6.2 and more (#91, #92). v3.6.1 and earlier do not contain v4.0.0. The tag stays where it is (step 4).
+
 From v2.4.0, `checks-ref` MUST equal the `uses` tag in every caller, because `secret-scan` (like `commit-lint`) now runs scripts read at `checks-ref` (`scripts/event-range.sh`), and `pth-sim` refuses a `checks-ref` that is not a release tag.
