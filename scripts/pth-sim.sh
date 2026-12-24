@@ -44,8 +44,16 @@
 # It then prints "FIRST RELEASE MODE" and why (stdout and $GITHUB_STEP_SUMMARY), skips the running
 # digest and step 3, and takes the platform-tests commit from `pt-ref <service> master` (platform-tests
 # master; any pt-ref error is exit 2, no fallback). Everything else runs as in a normal run. Any
-# one of (a)-(c) false or unknown keeps the "no RUNNING task" resolver error (exit 2); an AWS read
+# one of (a) or (b) false or unknown keeps the "no RUNNING task" resolver error (exit 2); an AWS read
 # error there is exit 4 for credentials, else 2.
+#
+# Released, not running (.github#94): when (a) and (b) hold but (c) does not, the service was
+# released and runs no task by design (for example mcp-service before its start gate). Step 2 then
+# prints "RELEASED, NOT RUNNING" and why, takes the released <service>:master digest as the running
+# one, and the run goes on exactly as a normal run: step 3 resolves that digest's commit and step 4
+# takes `pt-ref <service> --release <commit>..<queue>`. A malformed :master digest, or one whose commit
+# can't be resolved, is exit 2 with no fallback. A desired count above 0 with no RUNNING task is
+# still exit 2, because that is an outage.
 #
 # MCP mode (.github#76): for the service named exactly mcp-service (normal and first release runs),
 # the run has two phases on the one lease, and RESULT 0 needs both. Phase 1: env:up -- --portal
@@ -73,7 +81,7 @@
 #      (ECS service PTH_ECS_SERVICE_TEMPLATE in PTH_ECS_CLUSTER), and check that <digest> is an
 #      image in <service>'s ECR repository. Read-only, through the runner's SSO profile
 #      (PTH_AWS_PROFILE). An expired session stops here, before npm or the stack lock. No RUNNING
-#      task is exit 2 unless first release mode (above) holds.
+#      task is exit 2 unless first release mode or released, not running (above) holds.
 #   3. deployed-sha.sh: running digest -> the commit prod runs (skipped in first release mode).
 #   4. pt-ref <service> --release <deployed>..<queue-sha>: the platform-tests commit (first release
 #      mode: pt-ref <service> master). More than one
@@ -287,7 +295,7 @@ ecs=${PTH_ECS_SERVICE_TEMPLATE//\{short\}/$short}
 [ -z "${PTH_ECS_SERVICE:-}" ] || ecs=$PTH_ECS_SERVICE
 awsj ecs list-tasks --cluster "$PTH_ECS_CLUSTER" --service-name "$ecs" --desired-status RUNNING
 arns=$(jq -r '.taskArns[]?' <<<"$J")
-first=0
+first=0 released=0
 if [ -z "$arns" ]; then
   # First release mode (infrastructure-live#160): no RUNNING task is a resolver error unless the
   # service has never been released. All three are read here, and any one false or unreadable keeps
@@ -301,12 +309,24 @@ if [ -z "$arns" ]; then
     grep -Eqi -- "$SSO_ERRORS" "$err" && finish 4 "$(creds_msg) ($(head -n 1 "$err"))" "$creds_label"
     finish 2 "cannot look up $svc:master in ECR (ecr-existing-digest.sh exit $rc): $(head -n 1 "$err")" "resolver error"
   fi
-  [ -z "$master" ] || finish 2 "no RUNNING task for $ecs" "resolver error"
-  first=1
-  why="FIRST RELEASE MODE: $ecs has desired count 0, no RUNNING task and $svc has no :master image in ECR; platform-tests from master, no deployed commit"
-  echo "pth-sim: $why"
-  [ -z "${GITHUB_STEP_SUMMARY:-}" ] || printf '%s\n\n' "**$why**" >>"$GITHUB_STEP_SUMMARY"
-  deployed="none (first release)"
+  if [ -n "$master" ]; then
+    # Released, not running (.github#94): the service was released (its :master image exists) but
+    # runs no task by design (desired count 0, for example a start gate). The released :master
+    # digest stands in for the running one, so step 3 resolves its commit and step 4 takes the
+    # normal release range; nothing else changes. A desired count above 0 never reaches here.
+    [[ $master =~ ^sha256:[0-9a-f]{64}$ ]] || finish 2 "$svc:master in ECR has a malformed digest '$master'" "resolver error"
+    running=$master
+    released=1
+    why="RELEASED, NOT RUNNING: $ecs has desired count 0 and no RUNNING task, and $svc:master is $master; its commit is the deployed side of the release range"
+    echo "pth-sim: $why"
+    [ -z "${GITHUB_STEP_SUMMARY:-}" ] || printf '%s\n\n' "**$why**" >>"$GITHUB_STEP_SUMMARY"
+  else
+    first=1
+    why="FIRST RELEASE MODE: $ecs has desired count 0, no RUNNING task and $svc has no :master image in ECR; platform-tests from master, no deployed commit"
+    echo "pth-sim: $why"
+    [ -z "${GITHUB_STEP_SUMMARY:-}" ] || printf '%s\n\n' "**$why**" >>"$GITHUB_STEP_SUMMARY"
+    deployed="none (first release)"
+  fi
 else
   # shellcheck disable=SC2086  # one argument per task ARN
   awsj ecs describe-tasks --cluster "$PTH_ECS_CLUSTER" --tasks $arns
@@ -343,7 +363,10 @@ if [ "$first" = 0 ]; then
   case $rc in
     0) ;;
     4) finish 4 "$(creds_msg)" "$creds_label" ;;
-    *) finish 2 "cannot resolve the commit of the running digest $running (deployed-sha.sh exit $rc)" "resolver error" ;;
+    *) if [ "$released" = 1 ]; then
+         finish 2 "cannot resolve the commit of the released :master digest $running (deployed-sha.sh exit $rc)" "resolver error"
+       fi
+       finish 2 "cannot resolve the commit of the running digest $running (deployed-sha.sh exit $rc)" "resolver error" ;;
   esac
 fi
 
