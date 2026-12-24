@@ -543,6 +543,8 @@ same "releasedNotRunning: env:up argv (MCP mode, two phases)" "$(upline)" "$(pri
 logs "releasedNotRunning: full test ran" "$NPM_LOG" "test -- --allow-non-master"
 logs "releasedNotRunning: test:mcp ran" "$NPM_LOG" "run test:mcp -- --allow-non-master"
 logs "releasedNotRunning: summary names the deployed commit" "$GITHUB_STEP_SUMMARY" "$DEPLOYED"
+logs "releasedNotRunning: summary labels the commit as released, not running" "$GITHUB_STEP_SUMMARY" "Deployed commit (released \`:master\`, no task running)"
+nologs "releasedNotRunning: summary does not say running in prod" "$GITHUB_STEP_SUMMARY" "Deployed commit (running in prod)"
 FAKE_MASTER=$D first run "releasedNotRunningOther: a non-MCP service exits 0" 0 $SVC "$Q" "$QSHA"
 has "releasedNotRunningOther: says RELEASED, NOT RUNNING" "RELEASED, NOT RUNNING"
 same "releasedNotRunningOther: env:up argv unchanged" "$(upline)" "run env:up -- --portal --prod-fleet --image example=registry.example/$SVC@$Q"

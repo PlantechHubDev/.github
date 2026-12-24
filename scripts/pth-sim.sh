@@ -133,7 +133,11 @@ summary() {
     echo "| Service | \`${svc:-?}\` |"
     echo "| Queue image | \`${digest:-?}\` |"
     echo "| Queue commit | \`${queue:-?}\` |"
-    echo "| Deployed commit (running in prod) | \`${deployed:-unknown}\` |"
+    if [ "${released:-0}" = 1 ]; then
+      echo "| Deployed commit (released \`:master\`, no task running) | \`${deployed:-unknown}\` |"
+    else
+      echo "| Deployed commit (running in prod) | \`${deployed:-unknown}\` |"
+    fi
     echo "| platform-tests commit | \`${ptrun:-${ptsha:-unknown}}\`${ptmerged:+ (paired \`$ptsha\` merged onto master $ptmerged)} |"
     echo "| Result | $1 |"
   } >>"$GITHUB_STEP_SUMMARY"
